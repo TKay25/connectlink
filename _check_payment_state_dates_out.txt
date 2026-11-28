@@ -1,9 +1,17 @@
 PASS  a mistyped year no longer aborts the projects dashboard
 PASS  installment dates are held at day resolution  -> (dtype('<M8[D]'), dtype('<M8[D]'))
-PASS  only the installment due today (unpaid) is overdue  -> [True, False, False, False, False, False]
-PASS  the overdue amount is that installment only  -> [200.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-PASS  due today counts for the status table but not for the cards
+PASS  an installment due today is not overdue  -> [False, False, False, False, False, False]
+PASS  the overdue amount stays at zero while nothing is past due  -> [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+PASS  the installment due today is reported as due today
+PASS  due today still counts for the overdue-now view used by reminders
 PASS  a mistyped year still reads as a paid installment
 PASS  deposit + paid installments is unchanged  -> [100.0, 0.0, 200.0, 1076.67, 163.0, 400.0]
 PASS  settled projects with money still owed stay Outstanding, not Overdue  -> ([False, False, True, False, True, True], [0.0, 0.0, 800.0, 0.0, 837.0, 600.0])
+PASS  a payment with no due date still counts as paid  -> [200.0]
+PASS  a payment with no due date is never overdue  -> ([False], [[False, False, False, False, False, False, False, False, False, False]])
+PASS  TODAY "Due" is the installment falling due today, not zero  -> (200.0, 1)
+PASS  TODAY "Paid" counts payments dated today, with or without a due date  -> (800.0, 2)
+PASS  TOTAL Overdue is past-due only (matches the installments workbook)  -> (100.0, 1)
+PASS  a future-dated payment is not counted in this year  -> 800.0
+PASS  TOTAL Due keeps the same money as before (overdue + future + outstanding)  -> 1000.0
 PASS  an empty portfolio still returns usable shapes  -> ((0, 10), (0,))

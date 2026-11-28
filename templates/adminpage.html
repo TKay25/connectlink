@@ -6007,7 +6007,7 @@ window.editQuotationFromPortal = window.editQuotationFromPortal || function(qId)
                                     </div>
                                     <div style="display:flex; justify-content:space-between; font-size:0.7rem;">
                                         <span style="color:#5a678a;">Due</span>
-                                        <span style="color:#C12B3E; font-weight:700;">${{ "{:,.2f}".format(payment_stats.today_overdue|default(0)) }} <span style="color:#5a678a;font-size:0.7rem;">({{ payment_stats.today_overdue_projects|default(0) }} projects)</span></span>
+                                        <span style="color:#C12B3E; font-weight:700;">${{ "{:,.2f}".format(payment_stats.today_due|default(0)) }} <span style="color:#5a678a;font-size:0.7rem;">({{ payment_stats.today_due_projects|default(0) }} projects)</span></span>
                                     </div>
                                 </div>
                                 <div class="payment-stat-card" style="background:#e8f0fe; border:1.5px solid #d0dbf0; border-radius:8px; padding:8px 12px;">
@@ -22431,7 +22431,10 @@ function initializeDataTableForProjects() {
         destroy: true,
         paging: false,
         searching: true,
-        ordering: false,
+        // Keep the server's display order (decreasing momid); see the other
+        // allprojectsTable initialisation for the reason behind the empty order.
+        ordering: true,
+        order: [],
         info: false,
         dom: 'lrtip',
         drawCallback: function() {
@@ -31851,11 +31854,14 @@ document.addEventListener('DOMContentLoaded', function() {
         try {
             window.dataTable = $('#allprojectsTable').DataTable({
                 destroy: true,
-                // The server already sends rows newest-first; ordering by momid
-                // would scramble the "All" view, where months repeat.
                 paging: false,
                 searching: true,
-                ordering: false,
+                // Rows arrive in display order (decreasing momid within the
+                // month), so keep them as they are; an empty initial order stops
+                // DataTables re-sorting by momid across months. Header clicks
+                // still sort on demand.
+                ordering: true,
+                order: [],
                 info: false,
                 dom: 'lrtip',
                 drawCallback: function() { window.applyProjectsEntryLimit(); },

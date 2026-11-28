@@ -11,7 +11,8 @@ so a successful Building Projects login appeared to bounce straight back to
 This check builds payment frames in memory (no database is opened) and asserts:
 
   * a year-6 / year-9999 date no longer aborts the dashboard;
-  * due-today is still overdue for the status table but not for the cards;
+  * an unpaid installment due today is "due today", not "overdue" (the same
+    line the installments export draws), while `overdue_inst_now` still flags it;
   * unpaid / paid / outstanding money is unchanged.
 
 Run:  python _check_payment_state_dates.py
@@ -101,13 +102,15 @@ if state is not None:
           state['due_naive'].dtype == np.dtype('datetime64[D]')
           and state['paid_naive'].dtype == np.dtype('datetime64[D]'),
           (state['due_naive'].dtype, state['paid_naive'].dtype))
-    check('only the installment due today (unpaid) is overdue',
-          state['is_overdue'].tolist() == [True, False, False, False, False, False],
+    check('an installment due today is not overdue',
+          state['is_overdue'].tolist() == [False, False, False, False, False, False],
           state['is_overdue'].tolist())
-    check('the overdue amount is that installment only',
-          np.round(state['overdue_amount'], 2).tolist() == [200.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    check('the overdue amount stays at zero while nothing is past due',
+          np.round(state['overdue_amount'], 2).tolist() == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
           np.round(state['overdue_amount'], 2).tolist())
-    check('due today counts for the status table but not for the cards',
+    check('the installment due today is reported as due today',
+          bool(state['due_today_inst'][0, 0]) and not bool(state['due_today_inst'][1, 0]))
+    check('due today still counts for the overdue-now view used by reminders',
           bool(state['overdue_inst_now'][0, 0]) and not bool(state['overdue_inst'][0, 0]))
     check('a mistyped year still reads as a paid installment',
           bool(state['is_paid'][3, 1]) and bool(state['is_paid'][4, 0]))
@@ -118,6 +121,49 @@ if state is not None:
           state['is_outstanding'].tolist() == [False, False, True, False, True, True]
           and np.round(state['outstanding_balance'], 2).tolist() == [0.0, 0.0, 800.0, 0.0, 837.0, 600.0],
           (state['is_outstanding'].tolist(), np.round(state['outstanding_balance'], 2).tolist()))
+
+    # A payment recorded without a due date must still be money received - the
+    # cards count it and so does the installments export.
+    no_due = ConnectLink.compute_payment_state(pd.DataFrame(
+        [make_row(9, 500, 0, [(200, None, yesterday)])], columns=COLS))
+    check('a payment with no due date still counts as paid',
+          bool(no_due['is_paid'][0, 0]) and np.round(no_due['total_paid'], 2).tolist() == [200.0],
+          np.round(no_due['total_paid'], 2).tolist())
+    check('a payment with no due date is never overdue',
+          no_due['is_overdue'].tolist() == [False] and no_due['due_today_inst'].tolist() == [[False] * 10],
+          (no_due['is_overdue'].tolist(), no_due['due_today_inst'].tolist()))
+
+    # --- card totals (the numbers printed in the payment portal) ---------------
+    card_df = pd.DataFrame([
+        # 1: 200 due today (unpaid) and 100 past due (unpaid)
+        make_row(11, 0, 0, [(200, today, None), (100, today - dt.timedelta(days=10), None)]),
+        # 2: 300 paid today
+        make_row(12, 0, 0, [(300, today - dt.timedelta(days=5), today)]),
+        # 3: 500 paid today even though the due date was never filled in
+        make_row(13, 0, 0, [(500, None, today)]),
+        # 4: 700 due tomorrow, nothing paid
+        make_row(14, 0, 0, [(700, tomorrow, None)]),
+        # 5: 900 paid with a date far in the future (mis-keyed)
+        make_row(15, 0, 0, [(900, today, dt.date(today.year + 3, 6, 1))]),
+    ], columns=COLS)
+    card_state = ConnectLink.compute_payment_state(card_df)
+    cards = ConnectLink.compute_payment_stats(card_df, card_state, today)
+
+    check('TODAY "Due" is the installment falling due today, not zero',
+          round(cards['today_due'], 2) == 200.0 and cards['today_due_projects'] == 1,
+          (cards['today_due'], cards['today_due_projects']))
+    check('TODAY "Paid" counts payments dated today, with or without a due date',
+          round(cards['today_paid'], 2) == 800.0 and cards['today_paid_projects'] == 2,
+          (cards['today_paid'], cards['today_paid_projects']))
+    check('TOTAL Overdue is past-due only (matches the installments workbook)',
+          round(cards['total_overdue'], 2) == 100.0 and cards['total_overdue_projects'] == 1,
+          (cards['total_overdue'], cards['total_overdue_projects']))
+    check('a future-dated payment is not counted in this year',
+          round(cards['year_paid'], 2) == 800.0,
+          cards['year_paid'])
+    check('TOTAL Due keeps the same money as before (overdue + future + outstanding)',
+          round(cards['total_due'], 2) == round(100.0 + 200.0 + 700.0, 2),
+          cards['total_due'])
 
     empty = ConnectLink.compute_payment_state(pd.DataFrame(columns=COLS))
     check('an empty portfolio still returns usable shapes',

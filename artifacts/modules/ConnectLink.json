@@ -42,18 +42,18 @@
   ],
   "prompt_locations": [
     "INSTRUCTIONS @ line 25389",
-    "# The register starts EMPTY (the user's  @ line 56638"
+    "# The register starts EMPTY (the user's  @ line 56692"
   ],
   "token_controls": [
-    "max_length = 0 @ line 37717",
-    "max_length = len(str(cell.value)) @ line 37722",
-    "adjusted_width = min(max_length + 2, 50) @ line 37725",
-    "max_length = 0 @ line 38578",
-    "max_length = cell_length @ line 38585",
-    "adjusted_width = min(max_length + 2, 50) @ line 38588",
-    "max_length = 0 @ line 39612",
-    "max_length = cell_length @ line 39619",
-    "adjusted_width = min(max_length + 2, 35)  # Inc @ line 39622"
+    "max_length = 0 @ line 37763",
+    "max_length = len(str(cell.value)) @ line 37768",
+    "adjusted_width = min(max_length + 2, 50) @ line 37771",
+    "max_length = 0 @ line 38624",
+    "max_length = cell_length @ line 38631",
+    "adjusted_width = min(max_length + 2, 50) @ line 38634",
+    "max_length = 0 @ line 39664",
+    "max_length = cell_length @ line 39671",
+    "adjusted_width = min(max_length + 2, 35)  # Inc @ line 39674"
   ],
   "contracts": {
     "input": "<!-- expected input -->",
@@ -70,6 +70,6 @@
   "file_mtime": 1783054242358.2612,
   "file_size": 1737290,
   "file_birthtime": 1781690980000,
-  "generated_at": "2026-11-28T13:03:02.992043Z",
+  "generated_at": "2026-11-28T21:34:46.184476Z",
   "stale": false
 }

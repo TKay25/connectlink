@@ -36859,9 +36859,10 @@ def compute_payment_state(df):
         due_naive, paid_naive     - (projects x 10) date-only due / paid matrices
         has_due, is_paid          - (projects x 10) masks
         overdue_inst              - (projects x 10) unpaid and past due (date basis)
-        overdue_inst_now          - same, but an installment due today already counts
-        overdue_amount            - sum of the overdue installments
-        is_overdue                - has at least one overdue installment
+        overdue_inst_now          - same, but an installment due today also counts
+        due_today_inst            - (projects x 10) unpaid and due today
+        overdue_amount            - sum of the past-due installments
+        is_overdue                - has at least one past-due installment
         is_outstanding            - all scheduled installments paid but money still owed
         outstanding_balance       - that remaining amount (0 when not outstanding)
         total_paid                - deposit + paid installments
@@ -36893,15 +36894,15 @@ def compute_payment_state(df):
 
     has_due = ~np.isnat(due)
     is_paid = ~np.isnat(paid)
-    # Two views of "overdue", matching the two the dashboard always had:
-    # the status table compared against datetime.now(), so an installment due
-    # today already counts as overdue there, while the payment cards compared
-    # dates, so it does not.
+    # "Overdue" means the due date has passed - exactly the rule the installments
+    # export uses, so the dashboard totals and the downloaded workbook agree.
+    # An installment due today is not overdue; it is reported as due today.
     overdue_inst_now = has_due & ~is_paid & (due_naive <= today)
     overdue_inst = has_due & ~is_paid & (due_naive < today)
+    due_today_inst = has_due & ~is_paid & (due_naive == today)
 
-    overdue_amount = np.where(overdue_inst_now, amounts, 0.0).sum(axis=1)
-    is_overdue = overdue_inst_now.any(axis=1)
+    overdue_amount = np.where(overdue_inst, amounts, 0.0).sum(axis=1)
+    is_overdue = overdue_inst.any(axis=1)
 
     scheduled = amounts > 0
     unpaid_scheduled = scheduled & ~is_paid
@@ -36943,6 +36944,7 @@ def compute_payment_state(df):
         'is_paid': is_paid,
         'overdue_inst': overdue_inst,
         'overdue_inst_now': overdue_inst_now,
+        'due_today_inst': due_today_inst,
         'overdue_amount': overdue_amount,
         'is_overdue': is_overdue,
         'is_outstanding': is_outstanding,
@@ -36955,6 +36957,86 @@ def compute_payment_state(df):
         'unpaid_scheduled': unpaid_scheduled,
         'all_paid': all_paid,
     }
+
+
+def compute_payment_stats(payment_df, payment_state, current_date=None):
+    """Totals behind the TODAY / WEEK / MONTH / YEAR payment cards.
+
+    The definitions match the installments export, so the dashboard and the
+    downloaded workbook agree:
+      * paid    - installments whose payment date falls inside the period (a
+                  recorded payment counts even when its due date was left blank)
+      * due     - unpaid installments falling due today
+      * overdue - unpaid installments whose due date is before today; the
+                  week/month/year cards count the ones that fell due inside that
+                  period, and the total is every overdue installment ever
+    """
+    current_date = current_date or datetime.now().date()
+    start_of_week = current_date - timedelta(days=current_date.weekday())  # Monday
+    start_of_month = current_date.replace(day=1)
+    start_of_year = current_date.replace(month=1, day=1)
+
+    today_np = np.datetime64(current_date, 'D')
+    week_np = np.datetime64(start_of_week, 'D')
+    month_np = np.datetime64(start_of_month, 'D')
+    year_np = np.datetime64(start_of_year, 'D')
+    # Exclusive ends so a mis-keyed future payment date cannot land "this week".
+    week_end_np = np.datetime64(start_of_week + timedelta(days=7), 'D')
+    month_end_np = np.datetime64((start_of_month.replace(day=28) + timedelta(days=4)).replace(day=1), 'D')
+    year_end_np = np.datetime64(date(current_date.year + 1, 1, 1), 'D')
+
+    amounts = payment_state['amounts']
+    due_naive = payment_state['due_naive']
+    paid_naive = payment_state['paid_naive']
+    has_due = payment_state['has_due']
+    is_paid_inst = payment_state['is_paid']
+    overdue_inst = payment_state['overdue_inst']
+    due_today_inst = payment_state['due_today_inst']
+    project_ids = payment_df['id'].to_numpy()
+
+    def period_amount(mask):
+        return float(np.where(mask, amounts, 0.0).sum())
+
+    def period_projects(mask):
+        return int(np.unique(project_ids[np.any(mask, axis=1)]).size)
+
+    paid_inst = is_paid_inst & (amounts > 0)
+    today_paid_mask = paid_inst & (paid_naive == today_np)
+    week_paid_mask = paid_inst & (paid_naive >= week_np) & (paid_naive < week_end_np)
+    month_paid_mask = paid_inst & (paid_naive >= month_np) & (paid_naive < month_end_np)
+    year_paid_mask = paid_inst & (paid_naive >= year_np) & (paid_naive < year_end_np)
+    week_overdue_mask = overdue_inst & (due_naive >= week_np)
+    month_overdue_mask = overdue_inst & (due_naive >= month_np)
+    year_overdue_mask = overdue_inst & (due_naive >= year_np)
+
+    stats = {
+        'today_paid': period_amount(today_paid_mask),
+        'today_due': period_amount(due_today_inst),
+        'week_paid': period_amount(week_paid_mask),
+        'week_overdue': period_amount(week_overdue_mask),
+        'month_paid': period_amount(month_paid_mask),
+        'month_overdue': period_amount(month_overdue_mask),
+        'year_paid': period_amount(year_paid_mask),
+        'year_overdue': period_amount(year_overdue_mask),
+        # Matches the export's "Overdue Installments (all time)" sheet
+        'total_overdue': period_amount(overdue_inst),
+        'today_paid_projects': period_projects(today_paid_mask),
+        'today_due_projects': period_projects(due_today_inst),
+        'week_paid_projects': period_projects(week_paid_mask),
+        'week_overdue_projects': period_projects(week_overdue_mask),
+        'month_paid_projects': period_projects(month_paid_mask),
+        'month_overdue_projects': period_projects(month_overdue_mask),
+        'year_paid_projects': period_projects(year_paid_mask),
+        'year_overdue_projects': period_projects(year_overdue_mask),
+        'total_overdue_projects': period_projects(overdue_inst),
+    }
+
+    # Total due = overdue + installments still to fall due + outstanding balances
+    # (installments already paid are no longer due, even if their due date is ahead)
+    future_due = float(np.where(has_due & ~is_paid_inst & (due_naive >= today_np), amounts, 0.0).sum())
+    outstanding_total = float(payment_state['outstanding_balance'].sum())
+    stats['total_due'] = stats['total_overdue'] + future_due + outstanding_total
+    return stats
 
 
 PROJECTS_TABLE_PAGE_SIZE = 200
@@ -36976,18 +37058,27 @@ def build_projects_table_html(cursor, month=None, offset=0, limit=PROJECTS_TABLE
     cursor.execute(f"SELECT COUNT(*) FROM connectlinkdatabase {where_sql}", where_params)
     total = int(cursor.fetchone()[0] or 0)
 
-    # momid numbers a project inside its deposit month. The window function sees
-    # the whole scope, so a single page keeps the same numbering it would have
-    # if every row were sent to the browser.
+    # momid numbers a project inside its deposit month (oldest deposit in the
+    # month is 1). The window function sees the whole scope, so a single page
+    # keeps the numbering it would have if every row were sent to the browser.
+    # Rows are then ordered by decreasing momid - newest deposit first inside a
+    # month - with the project id as tie-breaker, and undated projects last.
+    # The month key keeps the 2099 sentinel the display uses for missing dates.
     page_sql = f"""
-        SELECT *,
-               ROW_NUMBER() OVER (
-                   PARTITION BY TO_CHAR(datedepositorbullet, 'YYYY-MM')
-                   ORDER BY datedepositorbullet ASC
-               ) AS momid_sql
-        FROM connectlinkdatabase
-        {where_sql}
-        ORDER BY id DESC
+        SELECT *
+        FROM (
+            SELECT *,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY TO_CHAR(COALESCE(datedepositorbullet, DATE '2099-12-31'), 'YYYY-MM')
+                       ORDER BY COALESCE(datedepositorbullet, DATE '2099-12-31') ASC, id DESC
+                   ) AS momid_sql
+            FROM connectlinkdatabase
+            {where_sql}
+        ) AS scoped
+        ORDER BY (datedepositorbullet IS NULL) ASC,
+                 TO_CHAR(COALESCE(datedepositorbullet, DATE '2099-12-31'), 'YYYY-MM') DESC,
+                 momid_sql DESC,
+                 id DESC
     """
     page_params = list(where_params)
     if limit:
@@ -37033,8 +37124,9 @@ def build_projects_table_html(cursor, month=None, offset=0, limit=PROJECTS_TABLE
     # Step 7: Create Action column (uses raw id/clientname values for data attributes)
     datamain['Action'] = datamain.apply(lambda row: f''' <div style="display: flex; gap: 10px;"> <a href="#" class="btn btn-primary download-contract-btn" data-id="{row['id']}" data-client-name="{row['clientname']}" data-client-wa-number="{row['clientwanumber']}" data-has-quotation="{row['_has_q']}" onclick="return handleDownloadClick(this)">Download</a> <button class="btn btn-primary view-project-btn" onclick="openModal('viewprojectModal')" data-id="{row['id']}">View</button> <button class="btn btn-primary notes-btn" onclick="openModal('notesModal')" data-id="{row['id']}" data-project-name="{row['projectname']}" data-client-name="{row['clientname']}"  data-client-wa-number="{row['clientwanumber']}" data-client-next-of-kin-number="{row['clientnextofkinphone']}">Notes</button> <button class="btn btn-primary update-project-btn" onclick="openModal('updateModal')">Update</button> </div>''', axis=1)
 
-    # Step 8: Sort by ID
-    datamain = datamain.sort_values('id', ascending=False)
+    # Step 8: The SQL already returns the rows in display order (newest month
+    # first, then decreasing momid - newest deposit first - with the project id
+    # as tie-breaker), so the order is kept as-is here.
 
     # Step 9: Define the EXACT 61 columns needed
     final_columns_to_select = [
@@ -37291,6 +37383,10 @@ def run1(userid):
         is_overdue = payment_state['is_overdue']
         is_outstanding = payment_state['is_outstanding']
         outstanding_balance = payment_state['outstanding_balance']
+        # Installments that fall due today: not overdue yet, but they are what the
+        # TODAY card reports as "Due" and the status table flags as DUE TODAY.
+        due_today_amount = np.where(payment_state['due_today_inst'], payment_state['amounts'], 0.0).sum(axis=1)
+        is_due_today = payment_state['due_today_inst'].any(axis=1)
 
         # Function to format phone number
         def format_phone_number(phone):
@@ -37326,14 +37422,19 @@ def run1(userid):
             
         # Create the display table
         amount_text = np.array([f"{value:,.2f}" for value in overdue_amount], dtype=object)
+        due_today_text = np.array([f"{value:,.2f}" for value in due_today_amount], dtype=object)
         outstanding_text = np.array([f"{value:,.2f}" for value in outstanding_balance], dtype=object)
         status_values = np.where(
             is_overdue,
             '<div class="d-flex align-items-center"><span class="badge bg-danger me-2">OVERDUE</span><span class="text-danger fw-bold">USD ' + amount_text + '</span></div>',
             np.where(
-                is_outstanding,
-                '<div class="d-flex align-items-center"><span class="badge bg-info me-2">OUTSTANDING</span><span class="text-info fw-bold">USD ' + outstanding_text + '</span></div>',
-                '<span class="badge bg-success">PAID UP</span>',
+                is_due_today,
+                '<div class="d-flex align-items-center"><span class="badge bg-warning text-dark me-2">DUE TODAY</span><span class="text-warning-emphasis fw-bold">USD ' + due_today_text + '</span></div>',
+                np.where(
+                    is_outstanding,
+                    '<div class="d-flex align-items-center"><span class="badge bg-info me-2">OUTSTANDING</span><span class="text-info fw-bold">USD ' + outstanding_text + '</span></div>',
+                    '<span class="badge bg-success">PAID UP</span>',
+                ),
             ),
         )
         installments_text = np.array(
@@ -37348,7 +37449,7 @@ def run1(userid):
             'project_name': payment_df['projectname'].to_numpy(),
             'status': status_values,
             'installments due': installments_text,
-            'sort_amount': np.where(overdue_amount > 0, overdue_amount, 0.0),
+            'sort_amount': np.where(overdue_amount > 0, overdue_amount, due_today_amount),
         })
         status_df = status_df.sort_values('sort_amount', ascending=False)
         status_df = status_df[['project id','client name', 'client phone', 'project_name', 'status', 'installments due']]
@@ -37361,64 +37462,9 @@ def run1(userid):
         start_of_month = current_date.replace(day=1)
         start_of_year = current_date.replace(month=1, day=1)
 
-        # Paid / overdue totals for today, this week, month and year.
-        # Masks over the whole installment matrix keep this flat as projects grow.
-        today_np = np.datetime64(current_date, 'D')
-        week_np = np.datetime64(start_of_week, 'D')
-        month_np = np.datetime64(start_of_month, 'D')
-        year_np = np.datetime64(start_of_year, 'D')
-
-        amounts = payment_state['amounts']
-        due_naive = payment_state['due_naive']
-        paid_naive = payment_state['paid_naive']
-        has_due = payment_state['has_due']
-        is_paid_inst = payment_state['is_paid']
-        overdue_inst = payment_state['overdue_inst']
-        overdue_inst_now = payment_state['overdue_inst_now']
-        project_ids = payment_df['id'].to_numpy()
-
-        def period_amount(mask):
-            return float(np.where(mask, amounts, 0.0).sum())
-
-        def period_projects(mask):
-            return int(np.unique(project_ids[np.any(mask, axis=1)]).size)
-
-        paid_inst = has_due & is_paid_inst
-        today_paid_mask = paid_inst & (paid_naive == today_np)
-        week_paid_mask = paid_inst & (paid_naive >= week_np)
-        month_paid_mask = paid_inst & (paid_naive >= month_np)
-        year_paid_mask = paid_inst & (paid_naive >= year_np)
-        today_overdue_mask = overdue_inst & (due_naive == today_np)
-        week_overdue_mask = overdue_inst & (due_naive >= week_np)
-        month_overdue_mask = overdue_inst & (due_naive >= month_np)
-        year_overdue_mask = overdue_inst & (due_naive >= year_np)
-
-        payment_stats = {
-            'today_paid': period_amount(today_paid_mask),
-            'today_overdue': period_amount(today_overdue_mask),
-            'week_paid': period_amount(week_paid_mask),
-            'week_overdue': period_amount(week_overdue_mask),
-            'month_paid': period_amount(month_paid_mask),
-            'month_overdue': period_amount(month_overdue_mask),
-            'year_paid': period_amount(year_paid_mask),
-            'year_overdue': period_amount(year_overdue_mask),
-            'total_overdue': float(overdue_amount.sum()),
-            'today_paid_projects': period_projects(today_paid_mask),
-            'today_overdue_projects': period_projects(today_overdue_mask),
-            'week_paid_projects': period_projects(week_paid_mask),
-            'week_overdue_projects': period_projects(week_overdue_mask),
-            'month_paid_projects': period_projects(month_paid_mask),
-            'month_overdue_projects': period_projects(month_overdue_mask),
-            'year_paid_projects': period_projects(year_paid_mask),
-            'year_overdue_projects': period_projects(year_overdue_mask),
-            'total_overdue_projects': period_projects(overdue_inst_now),
-        }
-
-        # Total due = overdue + installments still to fall due + outstanding balances
-        future_due = float(np.where(has_due & (due_naive >= today_np), amounts, 0.0).sum())
-        outstanding_total = float(outstanding_balance.sum())
-        total_due = float(payment_stats['total_overdue']) + future_due + outstanding_total
-        payment_stats['total_due'] = total_due
+        # Paid / due / overdue totals for today, this week, month and year -
+        # one definition shared with the installments export.
+        payment_stats = compute_payment_stats(payment_df, payment_state, current_date)
 
         # Payment reminders are served by /api/payment-reminders, which already
         # reads every project in SQL. Building a second copy here would add a
@@ -39146,43 +39192,16 @@ def download_installments():
                 due_year = int(due_year)
                 due_month_num = int(due_month_num)
             
-            # Build WHERE clause for both filters
-            where_clauses = []
-            params = []
-            
-            # Project start month filter
+            # The workbook is built from the whole portfolio and the filters are
+            # applied per installment below, because the Overdue sheet must list
+            # every overdue installment ("all time") no matter which month filters
+            # are selected.
+            project_scope = None
             if project_start_month and project_start_month != 'all':
-                year, month_num = project_start_month.split('-')
-                where_clauses.append(
-                    "EXTRACT(YEAR FROM datedepositorbullet) = %s AND EXTRACT(MONTH FROM datedepositorbullet) = %s"
-                )
-                params.extend([year, month_num])
+                project_scope = str(project_start_month).strip()
             
-            # Due month filter
-            if due_month and due_month != 'all':
-                due_condition = """
-                    (
-                        (EXTRACT(YEAR FROM installment1duedate) = %s AND EXTRACT(MONTH FROM installment1duedate) = %s) OR
-                        (EXTRACT(YEAR FROM installment2duedate) = %s AND EXTRACT(MONTH FROM installment2duedate) = %s) OR
-                        (EXTRACT(YEAR FROM installment3duedate) = %s AND EXTRACT(MONTH FROM installment3duedate) = %s) OR
-                        (EXTRACT(YEAR FROM installment4duedate) = %s AND EXTRACT(MONTH FROM installment4duedate) = %s) OR
-                        (EXTRACT(YEAR FROM installment5duedate) = %s AND EXTRACT(MONTH FROM installment5duedate) = %s) OR
-                        (EXTRACT(YEAR FROM installment6duedate) = %s AND EXTRACT(MONTH FROM installment6duedate) = %s) OR
-                        (EXTRACT(YEAR FROM installment7duedate) = %s AND EXTRACT(MONTH FROM installment7duedate) = %s) OR
-                        (EXTRACT(YEAR FROM installment8duedate) = %s AND EXTRACT(MONTH FROM installment8duedate) = %s) OR
-                        (EXTRACT(YEAR FROM installment9duedate) = %s AND EXTRACT(MONTH FROM installment9duedate) = %s) OR
-                        (EXTRACT(YEAR FROM installment10duedate) = %s AND EXTRACT(MONTH FROM installment10duedate) = %s)
-                    )
-                """
-                where_clauses.append(due_condition)
-                params.extend([due_year, due_month_num] * 10)
-            
-            # Build final WHERE clause
-            where_clause = ""
-            if where_clauses:
-                where_clause = "WHERE " + " AND ".join(where_clauses)
-            
-            # Query to fetch data (including projectdescription)
+            # Same order as the projects portal: newest month first, then the
+            # newest deposit, so the sheets read in decreasing momid order.
             query = f"""
                 SELECT 
                     id,
@@ -39193,6 +39212,7 @@ def download_installments():
                     projectdescription,
                     momid,
                     projectstartdate,
+                    datedepositorbullet,
                     installment1amount,
                     installment1duedate,
                     installment1date,
@@ -39224,20 +39244,21 @@ def download_installments():
                     installment10duedate,
                     installment10date
                 FROM connectlinkdatabase 
-                {where_clause}
-                ORDER BY momid ASC
+                ORDER BY (datedepositorbullet IS NULL) ASC,
+                         TO_CHAR(COALESCE(datedepositorbullet, DATE '2099-12-31'), 'YYYY-MM') DESC,
+                         COALESCE(datedepositorbullet, DATE '2099-12-31') DESC,
+                         id DESC
             """
             
-            cursor.execute(query, params)
+            cursor.execute(query)
             all_installments = cursor.fetchall()
             
-            # Deduplicate rows from database - remove exact duplicate project records
+            # Deduplicate rows from database - remove duplicate project records
             seen = set()
             deduped_installments = []
             for row in all_installments:
-                # Use first 8 fields (id through projectstartdate) as the unique key
-                # This identifies the project, not the individual installment
-                row_key = row[:8]  # id, clientname, clientwanumber, clientemail, projectname, projectdescription, momid, projectstartdate
+                # The project id identifies the project, not the installment
+                row_key = row[0]  # id
                 if row_key not in seen:
                     seen.add(row_key)
                     deduped_installments.append(row)
@@ -39247,7 +39268,7 @@ def download_installments():
             # Get column names
             columns = [
                 'id', 'clientname', 'clientwanumber', 'clientemail', 'projectname',
-                'projectdescription', 'momid', 'projectstartdate',
+                'projectdescription', 'momid', 'projectstartdate', 'datedepositorbullet',
                 'installment1amount', 'installment1duedate', 'installment1date',
                 'installment2amount', 'installment2duedate', 'installment2date',
                 'installment3amount', 'installment3duedate', 'installment3date',
@@ -39263,7 +39284,13 @@ def download_installments():
             # Separate installments into different categories
             paid_data = []
             due_data = []      # Future due dates
-            overdue_data = []  # Past due dates
+            overdue_data = []  # Past due dates (always all time)
+
+            # Money actually received in the selected due month, whatever the due
+            # date of those installments - this is the figure the dashboard shows
+            # as "Paid" for that month.
+            cash_received_amount = 0.0
+            cash_received_count = 0
             
             from datetime import datetime
             today = datetime.now().date()
@@ -39278,6 +39305,16 @@ def download_installments():
                 project_name = clean_html(str(row_dict['projectname'])) if row_dict['projectname'] else ''
                 project_description = clean_html(str(row_dict['projectdescription'])) if row_dict['projectdescription'] else ''
                 momid = clean_html(str(row_dict['momid'])) if row_dict['momid'] else ''
+
+                # Project start month scope applies to the Paid and Due sheets.
+                # The Overdue sheet ignores it, so overdue money is never hidden.
+                project_in_scope = True
+                if project_scope:
+                    deposit_date = row_dict.get('datedepositorbullet')
+                    if hasattr(deposit_date, 'strftime'):
+                        project_in_scope = deposit_date.strftime('%Y-%m') == project_scope
+                    else:
+                        project_in_scope = False
                 
                 # Add project start date
                 project_start = row_dict['projectstartdate']
@@ -39300,9 +39337,20 @@ def download_installments():
                         due_date_str = due_date_date.strftime('%Y-%m-%d') if hasattr(due_date_date, 'strftime') else str(due_date_date)
                     
                     installment_info = f"Installment {i}"
-                    
-                    # ---- PAID INSTALLMENTS: respect due month filter ----
+
+                    paid_date_str = ''
                     if payment_date:
+                        paid_date_date = payment_date.date() if hasattr(payment_date, 'date') else payment_date
+                        paid_date_str = paid_date_date.strftime('%Y-%m-%d') if hasattr(paid_date_date, 'strftime') else str(paid_date_date)
+                        if due_month and due_month != 'all' and hasattr(paid_date_date, 'year'):
+                            if paid_date_date.year == int(due_year) and paid_date_date.month == int(due_month_num):
+                                cash_received_amount += float(amount) if amount else 0.0
+                                cash_received_count += 1
+                    
+                    # ---- PAID INSTALLMENTS: respect project scope and due month ----
+                    if payment_date:
+                        if not project_in_scope:
+                            continue
                         if due_month and due_month != 'all':
                             if not due_date:
                                 continue
@@ -39320,6 +39368,7 @@ def download_installments():
                             'projectdescription': project_description,
                             'project_start_date': project_start_str,
                             'due_date': due_date_str,
+                            'paid_date': paid_date_str,
                             'installment_info': installment_info,
                             'amount_paid': float(amount) if amount else 0
                         })
@@ -39332,7 +39381,7 @@ def download_installments():
                     due_date_date = due_date.date() if hasattr(due_date, 'date') else due_date
                     
                     if due_date_date < today:
-                        # ---- OVERDUE: NEVER filter by due month ----
+                        # ---- OVERDUE: always all time, never filtered ----
                         days_overdue = (today - due_date_date).days
                         overdue_data.append({
                             'id': row_dict['id'],
@@ -39349,7 +39398,9 @@ def download_installments():
                             'amount_due': float(amount) if amount else 0
                         })
                     else:
-                        # ---- FUTURE DUE: respect due month filter ----
+                        # ---- DUE (today or later): respect project scope and due month ----
+                        if not project_in_scope:
+                            continue
                         if due_month and due_month != 'all':
                             if not (due_date_date.year == int(due_year) and due_date_date.month == int(due_month_num)):
                                 continue
@@ -39411,7 +39462,7 @@ def download_installments():
                     paid_display_df = paid_df.copy()
                     
                     # Determine which columns to include
-                    display_columns = ['id', 'momid', 'clientname', 'phone', 'email', 'projectname', 'projectdescription', 'project_start_date', 'due_date', 'installment_info']
+                    display_columns = ['id', 'momid', 'clientname', 'phone', 'email', 'projectname', 'projectdescription', 'project_start_date', 'due_date', 'paid_date', 'installment_info']
                     
                     display_columns.append('amount_paid_formatted')
                     
@@ -39430,6 +39481,7 @@ def download_installments():
                         'projectdescription': 'Project Description',
                         'project_start_date': 'Project Start Date',
                         'due_date': 'Due Date',
+                        'paid_date': 'Paid Date',
                         'installment_info': 'Installment',
                         'amount_paid_formatted': 'Amount Paid'
                     }
@@ -39547,40 +39599,40 @@ def download_installments():
                     filter_desc.append("All projects, all due dates")
                 
                 filter_description = "; ".join(filter_desc)
-                
+
+                # Extra summary line so the workbook can be tied back to the
+                # dashboard's "Paid" figure for the selected month.
+                summary_rows = [
+                    (filter_description, 'Paid Installments (due in filter)', len(paid_df), total_paid_amount, ''),
+                    (filter_description, 'Due Installments (today or later, due in filter)', len(due_df), total_due_amount, ''),
+                    (filter_description, 'Overdue Installments (all time, never filtered)', len(overdue_df), total_overdue_amount, ''),
+                ]
+                if due_month and due_month != 'all':
+                    summary_rows.append((
+                        filter_description,
+                        f'Cash received in {month_names[int(month)-1]} {year} (payment date, all projects)',
+                        cash_received_count,
+                        cash_received_amount,
+                        '-'
+                    ))
+                summary_rows.append(('GRAND TOTAL', '', len(paid_df) + len(due_df) + len(overdue_df),
+                                     total_contract_value, '100%'))
+
                 # Create summary data
                 summary_data = {
-                    'Filter Applied': [
-                        filter_description, 
-                        filter_description, 
-                        filter_description,
-                        'GRAND TOTAL'
-                    ],
-                    'Category': [
-                        'Paid Installments', 
-                        'Due Installments (Future)', 
-                        'Overdue Installments',
-                        ''
-                    ],
-                    'Record Count': [
-                        len(paid_df), 
-                        len(due_df), 
-                        len(overdue_df),
-                        len(paid_df) + len(due_df) + len(overdue_df)
-                    ],
-                    'Total Amount': [
-                        f"{total_paid_amount:,.2f}",
-                        f"{total_due_amount:,.2f}",
-                        f"{total_overdue_amount:,.2f}",
-                        f"{total_contract_value:,.2f}"
-                    ],
+                    'Filter Applied': [r[0] for r in summary_rows],
+                    'Category': [r[1] for r in summary_rows],
+                    'Record Count': [r[2] for r in summary_rows],
+                    'Total Amount': [f"{r[3]:,.2f}" for r in summary_rows],
                     'Percentage': [
-                        f"{(total_paid_amount/total_contract_value*100):.1f}%" if total_contract_value > 0 else '0%',
-                        f"{(total_due_amount/total_contract_value*100):.1f}%" if total_contract_value > 0 else '0%',
-                        f"{(total_overdue_amount/total_contract_value*100):.1f}%" if total_contract_value > 0 else '0%',
-                        '100%'
+                        (f"{(r[3]/total_contract_value*100):.1f}%" if total_contract_value > 0 else '0%')
+                        if r[4] == '' else r[4]
+                        for r in summary_rows
                     ],
-                    'Report Generated': [datetime.now().strftime('%Y-%m-%d %H:%M:%S')] * 3 + ['']
+                    'Report Generated': [
+                        datetime.now().strftime('%Y-%m-%d %H:%M:%S') if r[4] != '100%' else ''
+                        for r in summary_rows
+                    ]
                 }
                 
                 summary_df = pd.DataFrame(summary_data)
@@ -39718,10 +39770,12 @@ def download_installments():
                             
                             if 'Paid' in str(category_cell.value):
                                 amount_cell.font = Font(color="006100", bold=(row == last_row))
-                            elif 'Due (Future)' in str(category_cell.value):
+                            elif 'Due Installments' in str(category_cell.value):
                                 amount_cell.font = Font(color="7F6000", bold=(row == last_row))
                             elif 'Overdue' in str(category_cell.value):
                                 amount_cell.font = Font(color="9C0006", bold=(row == last_row))
+                            elif 'Cash received' in str(category_cell.value):
+                                amount_cell.font = Font(color="1E4D8C", bold=(row == last_row))
             
             # Generate filename
             timestamp = datetime.now().strftime("%Y%m%d_%H%M")
