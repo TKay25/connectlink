@@ -10,8 +10,10 @@ PASS  settled projects with money still owed stay Outstanding, not Overdue  -> (
 PASS  a payment with no due date still counts as paid  -> [200.0]
 PASS  a payment with no due date is never overdue  -> ([False], [[False, False, False, False, False, False, False, False, False, False]])
 PASS  TODAY "Due" is the installment falling due today, not zero  -> (200.0, 1)
-PASS  TODAY "Paid" counts payments dated today, with or without a due date  -> (800.0, 2)
+PASS  TODAY "Paid" counts installments DUE today that are paid, whenever the money came  -> (1400.0, 2)
+PASS  an installment due last month but paid today is not in the month figure  -> 1400.0
 PASS  TOTAL Overdue is past-due only (matches the installments workbook)  -> (100.0, 1)
-PASS  a future-dated payment is not counted in this year  -> 800.0
-PASS  TOTAL Due keeps the same money as before (overdue + future + outstanding)  -> 1000.0
+PASS  a payment with no due date is excluded from every period bucket  -> (2100.0, 2100.0)
+PASS  TOTAL Due keeps the same money as before (overdue + future + outstanding)  -> 300.0
+PASS  month Paid equals the export "Paid Installments" definition  -> (700.0, 700)
 PASS  an empty portfolio still returns usable shapes  -> ((0, 10), (0,))

@@ -134,17 +134,24 @@ if state is not None:
           (no_due['is_overdue'].tolist(), no_due['due_today_inst'].tolist()))
 
     # --- card totals (the numbers printed in the payment portal) ---------------
+    # Every card is measured on the installment's DUE date: an installment due in
+    # November but paid in October is a November paid installment.
+    month_start = today.replace(day=1)
+    prev_month_day = month_start - dt.timedelta(days=1)
+
     card_df = pd.DataFrame([
-        # 1: 200 due today (unpaid) and 100 past due (unpaid)
-        make_row(11, 0, 0, [(200, today, None), (100, today - dt.timedelta(days=10), None)]),
-        # 2: 300 paid today
-        make_row(12, 0, 0, [(300, today - dt.timedelta(days=5), today)]),
-        # 3: 500 paid today even though the due date was never filled in
-        make_row(13, 0, 0, [(500, None, today)]),
-        # 4: 700 due tomorrow, nothing paid
-        make_row(14, 0, 0, [(700, tomorrow, None)]),
-        # 5: 900 paid with a date far in the future (mis-keyed)
+        # 1: 200 due today (unpaid)
+        make_row(11, 0, 0, [(200, today, None)]),
+        # 2: 100 due last month, still unpaid -> overdue
+        make_row(12, 0, 0, [(100, prev_month_day, None)]),
+        # 3: 500 due today, paid last month -> counts as a paid installment due today
+        make_row(13, 0, 0, [(500, today, prev_month_day)]),
+        # 4: 700 due last month, paid today -> last month's installment, not today's
+        make_row(14, 0, 0, [(700, prev_month_day, today)]),
+        # 5: 900 due today, paid with a mis-keyed future date -> still due-today paid
         make_row(15, 0, 0, [(900, today, dt.date(today.year + 3, 6, 1))]),
+        # 6: 400 paid but the due date was never filled in -> not in any period
+        make_row(16, 0, 0, [(400, None, today)]),
     ], columns=COLS)
     card_state = ConnectLink.compute_payment_state(card_df)
     cards = ConnectLink.compute_payment_stats(card_df, card_state, today)
@@ -152,18 +159,45 @@ if state is not None:
     check('TODAY "Due" is the installment falling due today, not zero',
           round(cards['today_due'], 2) == 200.0 and cards['today_due_projects'] == 1,
           (cards['today_due'], cards['today_due_projects']))
-    check('TODAY "Paid" counts payments dated today, with or without a due date',
-          round(cards['today_paid'], 2) == 800.0 and cards['today_paid_projects'] == 2,
+    check('TODAY "Paid" counts installments DUE today that are paid, whenever the money came',
+          round(cards['today_paid'], 2) == 1400.0 and cards['today_paid_projects'] == 2,
           (cards['today_paid'], cards['today_paid_projects']))
+    check('an installment due last month but paid today is not in the month figure',
+          round(cards['month_paid'], 2) == 1400.0,
+          cards['month_paid'])
     check('TOTAL Overdue is past-due only (matches the installments workbook)',
           round(cards['total_overdue'], 2) == 100.0 and cards['total_overdue_projects'] == 1,
           (cards['total_overdue'], cards['total_overdue_projects']))
-    check('a future-dated payment is not counted in this year',
-          round(cards['year_paid'], 2) == 800.0,
-          cards['year_paid'])
+    # 700 (due last month, paid today) counts for the year when that month is in
+    # this year; the 400 with no due date never counts anywhere.
+    expected_year = 1400.0 + (700.0 if prev_month_day.year == today.year else 0.0)
+    check('a payment with no due date is excluded from every period bucket',
+          round(cards['year_paid'], 2) == round(expected_year, 2),
+          (cards['year_paid'], expected_year))
     check('TOTAL Due keeps the same money as before (overdue + future + outstanding)',
-          round(cards['total_due'], 2) == round(100.0 + 200.0 + 700.0, 2),
+          round(cards['total_due'], 2) == round(100.0 + 200.0, 2),
           cards['total_due'])
+
+    # The month card must equal the installments export's "Paid Installments"
+    # sheet total for the same month - the reconciliation that was being asked for.
+    export_paid_rows = []
+    for pid, ins in [(21, [(1000, prev_month_day, dt.date(today.year, today.month, 1))]),
+                     (22, [(700, today, today)]),
+                     (23, [(500, today, None)])]:
+        export_paid_rows.append(make_row(pid, 0, 0, ins))
+    exp_df = pd.DataFrame(export_paid_rows, columns=COLS)
+    exp_state = ConnectLink.compute_payment_state(exp_df)
+    exp_stats = ConnectLink.compute_payment_stats(exp_df, exp_state, today)
+    due_this_month_paid = sum(
+        amount for _pid, ins in [(21, [(1000, prev_month_day, None)]),
+                                 (22, [(700, today, today)]),
+                                 (23, [(500, today, None)])]
+        for amount, due, paid in ins
+        if paid and due and due.year == today.year and due.month == today.month
+    )
+    check('month Paid equals the export "Paid Installments" definition',
+          round(exp_stats['month_paid'], 2) == round(due_this_month_paid, 2),
+          (exp_stats['month_paid'], due_this_month_paid))
 
     empty = ConnectLink.compute_payment_state(pd.DataFrame(columns=COLS))
     check('an empty portfolio still returns usable shapes',

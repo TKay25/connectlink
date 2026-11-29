@@ -36962,10 +36962,12 @@ def compute_payment_state(df):
 def compute_payment_stats(payment_df, payment_state, current_date=None):
     """Totals behind the TODAY / WEEK / MONTH / YEAR payment cards.
 
-    The definitions match the installments export, so the dashboard and the
-    downloaded workbook agree:
-      * paid    - installments whose payment date falls inside the period (a
-                  recorded payment counts even when its due date was left blank)
+    Every figure is measured on the installment's DUE date, exactly like the
+    installments export, so the dashboard and the downloaded workbook agree:
+      * paid    - installments falling due inside the period that have a payment
+                  recorded, whenever the money actually arrived (an installment
+                  due in November but paid in October is a November paid
+                  installment)
       * due     - unpaid installments falling due today
       * overdue - unpaid installments whose due date is before today; the
                   week/month/year cards count the ones that fell due inside that
@@ -36980,14 +36982,13 @@ def compute_payment_stats(payment_df, payment_state, current_date=None):
     week_np = np.datetime64(start_of_week, 'D')
     month_np = np.datetime64(start_of_month, 'D')
     year_np = np.datetime64(start_of_year, 'D')
-    # Exclusive ends so a mis-keyed future payment date cannot land "this week".
+    # Exclusive period ends keep a mis-keyed year out of "this week/month/year".
     week_end_np = np.datetime64(start_of_week + timedelta(days=7), 'D')
     month_end_np = np.datetime64((start_of_month.replace(day=28) + timedelta(days=4)).replace(day=1), 'D')
     year_end_np = np.datetime64(date(current_date.year + 1, 1, 1), 'D')
 
     amounts = payment_state['amounts']
     due_naive = payment_state['due_naive']
-    paid_naive = payment_state['paid_naive']
     has_due = payment_state['has_due']
     is_paid_inst = payment_state['is_paid']
     overdue_inst = payment_state['overdue_inst']
@@ -37000,11 +37001,14 @@ def compute_payment_stats(payment_df, payment_state, current_date=None):
     def period_projects(mask):
         return int(np.unique(project_ids[np.any(mask, axis=1)]).size)
 
+    # Paid money is bucketed by the installment's DUE date (not the payment
+    # date), so an installment due in November but paid in October is a
+    # November paid installment - the same rule the installments export uses.
     paid_inst = is_paid_inst & (amounts > 0)
-    today_paid_mask = paid_inst & (paid_naive == today_np)
-    week_paid_mask = paid_inst & (paid_naive >= week_np) & (paid_naive < week_end_np)
-    month_paid_mask = paid_inst & (paid_naive >= month_np) & (paid_naive < month_end_np)
-    year_paid_mask = paid_inst & (paid_naive >= year_np) & (paid_naive < year_end_np)
+    today_paid_mask = paid_inst & (due_naive == today_np)
+    week_paid_mask = paid_inst & (due_naive >= week_np) & (due_naive < week_end_np)
+    month_paid_mask = paid_inst & (due_naive >= month_np) & (due_naive < month_end_np)
+    year_paid_mask = paid_inst & (due_naive >= year_np) & (due_naive < year_end_np)
     week_overdue_mask = overdue_inst & (due_naive >= week_np)
     month_overdue_mask = overdue_inst & (due_naive >= month_np)
     year_overdue_mask = overdue_inst & (due_naive >= year_np)
@@ -39286,12 +39290,6 @@ def download_installments():
             due_data = []      # Future due dates
             overdue_data = []  # Past due dates (always all time)
 
-            # Money actually received in the selected due month, whatever the due
-            # date of those installments - this is the figure the dashboard shows
-            # as "Paid" for that month.
-            cash_received_amount = 0.0
-            cash_received_count = 0
-            
             from datetime import datetime
             today = datetime.now().date()
             
@@ -39342,10 +39340,6 @@ def download_installments():
                     if payment_date:
                         paid_date_date = payment_date.date() if hasattr(payment_date, 'date') else payment_date
                         paid_date_str = paid_date_date.strftime('%Y-%m-%d') if hasattr(paid_date_date, 'strftime') else str(paid_date_date)
-                        if due_month and due_month != 'all' and hasattr(paid_date_date, 'year'):
-                            if paid_date_date.year == int(due_year) and paid_date_date.month == int(due_month_num):
-                                cash_received_amount += float(amount) if amount else 0.0
-                                cash_received_count += 1
                     
                     # ---- PAID INSTALLMENTS: respect project scope and due month ----
                     if payment_date:
@@ -39430,21 +39424,21 @@ def download_installments():
             paid_df = pd.DataFrame(paid_data)
             due_df = pd.DataFrame(due_data)
             overdue_df = pd.DataFrame(overdue_data)
-            
+
             # Calculate totals - now each row is ONE installment
             total_paid_amount = paid_df['amount_paid'].sum() if not paid_df.empty else 0
             total_due_amount = due_df['amount_due'].sum() if not due_df.empty else 0
             total_overdue_amount = overdue_df['amount_due'].sum() if not overdue_df.empty else 0
             total_all_due = total_due_amount + total_overdue_amount
             total_contract_value = total_paid_amount + total_all_due
-            
+
             # Format amounts as currency
             def format_currency(amount):
                 try:
                     return f"{float(amount):,.2f}"
                 except:
                     return f"0.00"
-            
+
             if not paid_df.empty:
                 paid_df['amount_paid_formatted'] = paid_df['amount_paid'].apply(format_currency)
             
@@ -39453,6 +39447,24 @@ def download_installments():
             
             if not overdue_df.empty:
                 overdue_df['amount_due_formatted'] = overdue_df['amount_due'].apply(format_currency)
+
+            # Column headers shared by the sheets
+            sheet_column_headers = {
+                'id': 'ID',
+                'momid': 'MOM ID',
+                'clientname': 'Client Name',
+                'phone': 'Phone',
+                'email': 'Email',
+                'projectname': 'Project Name',
+                'projectdescription': 'Project Description',
+                'project_start_date': 'Project Start Date',
+                'due_date': 'Due Date',
+                'paid_date': 'Paid Date',
+                'installment_info': 'Installment',
+                'days_info': 'Status',
+                'amount_paid_formatted': 'Amount Paid',
+                'amount_due_formatted': 'Amount Due',
+            }
             
             # Create Excel writer
             output = BytesIO()
@@ -39497,8 +39509,8 @@ def download_installments():
                 else:
                     empty_df = pd.DataFrame({'Message': ['No paid installments found']})
                     empty_df.to_excel(writer, sheet_name='Paid Installments', index=False)
-                
-                # ========== SHEET 2: DUE INSTALLMENTS (FUTURE) ==========
+
+                # ========== SHEET 3: DUE INSTALLMENTS (FUTURE) ==========
                 if len(due_df) > 0:
                     due_display_df = due_df.copy()
                     
@@ -39539,7 +39551,7 @@ def download_installments():
                     empty_df = pd.DataFrame({'Message': ['No future due installments found']})
                     empty_df.to_excel(writer, sheet_name='Due Installments', index=False)
                 
-                # ========== SHEET 3: OVERDUE INSTALLMENTS ==========
+                # ========== SHEET 4: OVERDUE INSTALLMENTS ==========
                 if len(overdue_df) > 0:
                     overdue_display_df = overdue_df.copy()
                     
@@ -39580,7 +39592,7 @@ def download_installments():
                     empty_df = pd.DataFrame({'Message': ['No overdue installments found']})
                     empty_df.to_excel(writer, sheet_name='Overdue Installments', index=False)
                 
-                # ========== SHEET 4: SUMMARY REPORT ==========
+                # ========== SHEET 5: SUMMARY REPORT ==========
                 # Build filter description
                 filter_desc = []
                 if project_start_month and project_start_month != 'all':
@@ -39600,21 +39612,13 @@ def download_installments():
                 
                 filter_description = "; ".join(filter_desc)
 
-                # Extra summary line so the workbook can be tied back to the
-                # dashboard's "Paid" figure for the selected month.
+                # Every sheet is measured on the installment's due date, so these
+                # totals are directly comparable with the dashboard cards.
                 summary_rows = [
-                    (filter_description, 'Paid Installments (due in filter)', len(paid_df), total_paid_amount, ''),
+                    (filter_description, 'Paid Installments (due in filter) = dashboard "Paid" for the month', len(paid_df), total_paid_amount, ''),
                     (filter_description, 'Due Installments (today or later, due in filter)', len(due_df), total_due_amount, ''),
                     (filter_description, 'Overdue Installments (all time, never filtered)', len(overdue_df), total_overdue_amount, ''),
                 ]
-                if due_month and due_month != 'all':
-                    summary_rows.append((
-                        filter_description,
-                        f'Cash received in {month_names[int(month)-1]} {year} (payment date, all projects)',
-                        cash_received_count,
-                        cash_received_amount,
-                        '-'
-                    ))
                 summary_rows.append(('GRAND TOTAL', '', len(paid_df) + len(due_df) + len(overdue_df),
                                      total_contract_value, '100%'))
 
@@ -51704,6 +51708,28 @@ def quick_view_stats():
         return jsonify({'success': False, 'message': str(e)}), 500
 
 
+# Today-stats is polled every 30 s by the navigation bar and again when the
+# details modal opens. The numbers cover the whole portfolio (not one user), so
+# a short process-local cache keeps the bar instant and spares the remote
+# database a burst of identical count queries.
+_TODAY_STATS_TTL_SECONDS = 20
+_today_stats_cache = {'expires': 0.0, 'payload': None}
+_today_stats_lock = threading.Lock()
+
+
+def _today_stats_cached():
+    with _today_stats_lock:
+        if _today_stats_cache['payload'] and time.time() < _today_stats_cache['expires']:
+            return _today_stats_cache['payload']
+    return None
+
+
+def _today_stats_store(payload):
+    with _today_stats_lock:
+        _today_stats_cache['payload'] = payload
+        _today_stats_cache['expires'] = time.time() + _TODAY_STATS_TTL_SECONDS
+
+
 @app.route('/api/today-stats', methods=['GET'])
 def today_stats():
     """Return today's activity stats for the sliding info bar."""
@@ -51712,111 +51738,110 @@ def today_stats():
     if not user_uuid and not user_id:
         return jsonify({'success': False, 'message': 'Unauthorized'}), 401
 
+    cached = _today_stats_cached()
+    if cached is not None:
+        return jsonify({'success': True, 'data': cached})
+
     try:
         with get_db() as (cursor, connection):
-            cursor.execute("SELECT NOW()")
-            db_now = cursor.fetchone()[0]
-            today_start = db_now.replace(hour=0, minute=0, second=0, microsecond=0)
-            today_end = today_start + timedelta(days=1)
-
-            # Projects captured today
+            # Two round trips total: the page load used to spend eight on this
+            # bar alone. The database clock is read inside the CTE, so there is
+            # no separate SELECT NOW().
             cursor.execute("""
-                SELECT COUNT(*) FROM connectlinkdatabase 
-                WHERE datecaptured >= %s AND datecaptured < %s
-            """, (today_start, today_end))
-            projects_captured_today = cursor.fetchone()[0]
+                WITH bounds AS (
+                    SELECT CURRENT_DATE::timestamp AS today_start,
+                           (CURRENT_DATE + 1)::timestamp AS today_end,
+                           CURRENT_DATE AS today_date
+                )
+                SELECT
+                    (SELECT COUNT(*) FROM connectlinkdatabase d, bounds b
+                      WHERE d.datecaptured >= b.today_start AND d.datecaptured < b.today_end),
+                    (SELECT COUNT(*) FROM connectlinkdatabase d, bounds b
+                      WHERE d.projectstartdate IS NOT NULL
+                        AND d.projectduration IS NOT NULL
+                        AND d.projectduration > 0
+                        AND (d.projectstartdate + d.projectduration * INTERVAL '1 day')::date = b.today_date
+                        AND (d.projectcompletionstatus IS NULL OR d.projectcompletionstatus = ''
+                             OR LOWER(d.projectcompletionstatus) <> 'cancelled')),
+                    (SELECT COUNT(*) FROM quotations q, bounds b
+                      WHERE q.created_at >= b.today_start AND q.created_at < b.today_end),
+                    (SELECT COUNT(*) FROM quotation_whatsapp_send_logs s, bounds b
+                      WHERE s.created_at >= b.today_start AND s.created_at < b.today_end
+                        AND s.send_status = 'success')
+            """)
+            projects_captured_today, projects_completed_today, quotations_today, quotations_sent_today = cursor.fetchone()
 
-            # Projects completed today = those whose end date (project start date + duration)
-            # lands on today. No new column needed — computed from existing fields each day.
+            # The three "champion" rankings in one pass.
             cursor.execute("""
-                SELECT COUNT(*) FROM connectlinkdatabase 
-                WHERE projectstartdate IS NOT NULL
-                AND projectduration IS NOT NULL
-                AND projectduration > 0
-                AND (projectstartdate + projectduration * INTERVAL '1 day')::date = %s
-                AND (projectcompletionstatus IS NULL OR projectcompletionstatus = '' OR LOWER(projectcompletionstatus) != 'cancelled')
-            """, (today_start.date(),))
-            projects_completed_today = cursor.fetchone()[0]
-            
-            # Quotations created today
-            cursor.execute("""
-                SELECT COUNT(*) FROM quotations 
-                WHERE created_at >= %s AND created_at < %s
-            """, (today_start, today_end))
-            quotations_today = cursor.fetchone()[0]
+                WITH bounds AS (
+                    SELECT CURRENT_DATE::timestamp AS today_start,
+                           (CURRENT_DATE + 1)::timestamp AS today_end
+                ),
+                champions AS (
+                    SELECT 'actions' AS kind, name, cnt FROM (
+                        SELECT COALESCE(au.full_name, u.name, a.user_name, 'N/A') AS name,
+                               COUNT(*) AS cnt
+                        FROM activity_log a
+                        CROSS JOIN bounds b
+                        LEFT JOIN admin_users au ON au.username = a.user_name OR au.email = a.user_name
+                        LEFT JOIN connectlinkusers u ON u.email = a.user_name
+                        WHERE a.created_at >= b.today_start AND a.created_at < b.today_end
+                          AND a.user_name IS NOT NULL AND a.user_name <> ''
+                        GROUP BY 1
+                        ORDER BY cnt DESC
+                        LIMIT 1
+                    ) acts
+                    UNION ALL
+                    SELECT 'projects', name, cnt FROM (
+                        SELECT d.capturer AS name, COUNT(*) AS cnt
+                        FROM connectlinkdatabase d
+                        CROSS JOIN bounds b
+                        WHERE d.datecaptured >= b.today_start AND d.datecaptured < b.today_end
+                          AND d.capturer IS NOT NULL AND d.capturer <> ''
+                        GROUP BY 1
+                        ORDER BY cnt DESC
+                        LIMIT 1
+                    ) projs
+                    UNION ALL
+                    SELECT 'quotations', name, cnt FROM (
+                        SELECT q.created_by AS name, COUNT(*) AS cnt
+                        FROM quotations q
+                        CROSS JOIN bounds b
+                        WHERE q.created_at >= b.today_start AND q.created_at < b.today_end
+                          AND q.created_by IS NOT NULL AND q.created_by <> ''
+                        GROUP BY 1
+                        ORDER BY cnt DESC
+                        LIMIT 1
+                    ) quotes
+                )
+                SELECT kind, name, cnt FROM champions
+            """)
+            champions = {'actions': ('N/A', 0), 'projects': ('N/A', 0), 'quotations': ('N/A', 0)}
+            for kind, name, cnt in cursor.fetchall():
+                champions[kind] = (name, int(cnt or 0))
 
-            # Contracts (projects) captured today - same as projects_captured_today
-            # Quotations sent today
-            cursor.execute("""
-                SELECT COUNT(*) FROM quotation_whatsapp_send_logs 
-                WHERE created_at >= %s AND created_at < %s
-                AND send_status = 'success'
-            """, (today_start, today_end))
-            quotations_sent_today = cursor.fetchone()[0]
+        actions_champion, actions_champion_count = champions['actions']
+        projects_champion, projects_champion_count = champions['projects']
+        quotations_champion, quotations_champion_count = champions['quotations']
 
-            # Actions champion - user who did most activity today
-            cursor.execute("""
-                SELECT COALESCE(au.full_name, u.name, a.user_name, 'N/A') as display_name, COUNT(*) as cnt
-                FROM activity_log a
-                LEFT JOIN admin_users au ON au.username = a.user_name OR au.email = a.user_name
-                LEFT JOIN connectlinkusers u ON u.email = a.user_name
-                WHERE a.created_at >= %s AND a.created_at < %s
-                AND a.user_name IS NOT NULL AND a.user_name != ''
-                GROUP BY display_name
-                ORDER BY cnt DESC
-                LIMIT 1
-            """, (today_start, today_end))
-            row = cursor.fetchone()
-            actions_champion = row[0] if row else 'N/A'
-            actions_champion_count = row[1] if row else 0
+        # Contract to quotation ratio for today
+        ratio = round((projects_captured_today / quotations_today * 100), 1) if quotations_today > 0 else 0
 
-            # Projects champion - user who captured most contracts today
-            cursor.execute("""
-                SELECT capturer, COUNT(*) as cnt
-                FROM connectlinkdatabase 
-                WHERE datecaptured >= %s AND datecaptured < %s
-                AND capturer IS NOT NULL AND capturer != ''
-                GROUP BY capturer
-                ORDER BY cnt DESC
-                LIMIT 1
-            """, (today_start, today_end))
-            row = cursor.fetchone()
-            projects_champion = row[0] if row else 'N/A'
-            projects_champion_count = row[1] if row else 0
-
-            # Quotations champion - user who created most quotations today
-            cursor.execute("""
-                SELECT created_by, COUNT(*) as cnt
-                FROM quotations 
-                WHERE created_at >= %s AND created_at < %s
-                AND created_by IS NOT NULL AND created_by != ''
-                GROUP BY created_by
-                ORDER BY cnt DESC
-                LIMIT 1
-            """, (today_start, today_end))
-            row = cursor.fetchone()
-            quotations_champion = row[0] if row else 'N/A'
-            quotations_champion_count = row[1] if row else 0
-
-            # Contract to quotation ratio for today
-            ratio = round((projects_captured_today / quotations_today * 100), 1) if quotations_today > 0 else 0
-
-            return jsonify({
-                'success': True,
-                'data': {
-                    'projects_captured': projects_captured_today,
-                    'projects_completed': projects_completed_today or 0,
-                    'quotations_created': quotations_today,
-                    'quotations_sent': quotations_sent_today,
-                    'actions_champion': actions_champion,
-                    'actions_champion_count': actions_champion_count,
-                    'projects_champion': projects_champion,
-                    'projects_champion_count': projects_champion_count,
-                    'quotations_champion': quotations_champion,
-                    'quotations_champion_count': quotations_champion_count,
-                    'contract_quotation_ratio': ratio
-                }
-            })
+        payload = {
+            'projects_captured': projects_captured_today,
+            'projects_completed': projects_completed_today or 0,
+            'quotations_created': quotations_today,
+            'quotations_sent': quotations_sent_today,
+            'actions_champion': actions_champion,
+            'actions_champion_count': actions_champion_count,
+            'projects_champion': projects_champion,
+            'projects_champion_count': projects_champion_count,
+            'quotations_champion': quotations_champion,
+            'quotations_champion_count': quotations_champion_count,
+            'contract_quotation_ratio': ratio
+        }
+        _today_stats_store(payload)
+        return jsonify({'success': True, 'data': payload})
     except Exception as e:
         import traceback
         tb = traceback.format_exc()

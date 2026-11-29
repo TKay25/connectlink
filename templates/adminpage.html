@@ -5591,6 +5591,9 @@ window.editQuotationFromPortal = window.editQuotationFromPortal || function(qId)
                 <span class="stat-item sep" id="tsSpacer">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>
             </div>
         </div>
+        <span id="todayStatsLoading" class="today-stats-loading">
+            <span class="spinner-border spinner-border-sm"></span> Loading today's stats…
+        </span>
         <button onclick="showLoaderThenReload()" title="Refresh page" style="background:none;border:1px solid var(--gray-200);border-radius:6px;padding:3px 7px;cursor:pointer;color:var(--gray-500);font-size:0.65rem;margin-right:4px;">
             <i class="bi bi-arrow-clockwise"></i>
         </button>
@@ -15538,6 +15541,11 @@ body.dark-theme #otherDetailsModal .modal-footer-custom {
                         <small class="text-muted d-block">File Format:</small>
                         <span class="badge bg-success">Excel (.xlsx)</span>
                         <span class="badge bg-info ms-1">Separate Paid/Due Sheets</span>
+                        <div class="text-muted" style="font-size:0.68rem;margin-top:4px;">
+                            <i class="bi bi-info-circle"></i> Everything is measured on the installment's
+                            <b>due date</b>: an installment due in November counts as a November installment
+                            whether it was paid in November, earlier, or not yet at all. Overdue is always all-time.
+                        </div>
                     </div>
                 </div>
             </div>
@@ -31793,15 +31801,84 @@ document.addEventListener('DOMContentLoaded', function() {
         return nodes.length;
     };
 
+    // Human-readable month name for the loading message ("Nov-2026" -> "November 2026").
+    window.projectsMonthLabel = function(month) {
+        if (!month || month === 'all') return 'all';
+        const parts = String(month).split('-');
+        if (parts.length !== 2) return month;
+        const names = ['January', 'February', 'March', 'April', 'May', 'June',
+                       'July', 'August', 'September', 'October', 'November', 'December'];
+        const monthIndex = parseInt(parts[1], 10) - 1;
+        if (isNaN(monthIndex) || !names[monthIndex]) return month;
+        return names[monthIndex] + ' ' + parts[0];
+    };
+
+    // Covers the projects table with a spinner while a month is being fetched,
+    // so a slow query reads as "Loading May 2026 projects..." instead of a
+    // frozen table with the old month's rows still on screen.
+    window.showProjectsLoading = function(month) {
+        const table = document.getElementById('allprojectsTable');
+        if (!table) return;
+        const host = table.closest('.container2') || table.parentNode;
+        if (!host) return;
+
+        const label = window.projectsMonthLabel(month);
+        const message = (label === 'all')
+            ? 'Loading all projects…'
+            : 'Loading ' + label + ' projects…';
+
+        host.style.position = 'relative';
+        let overlay = document.getElementById('projectsTableLoading');
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'projectsTableLoading';
+            overlay.style.cssText = 'position:absolute;inset:0;z-index:30;display:flex;align-items:flex-start;' +
+                'justify-content:center;padding-top:32px;background:rgba(255,255,255,0.82);' +
+                'font-size:0.8rem;font-weight:700;color:#1E2A56;backdrop-filter:blur(1px);';
+            overlay.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>' +
+                '<span class="projects-loading-text"></span>';
+            host.appendChild(overlay);
+        }
+        const text = overlay.querySelector('.projects-loading-text');
+        if (text) text.textContent = message;
+        overlay.style.display = 'flex';
+        overlay.setAttribute('role', 'status');
+        overlay.setAttribute('aria-live', 'polite');
+        // Dim (but keep) the stale rows underneath, and stop them being clicked.
+        table.style.opacity = '0.35';
+        table.style.pointerEvents = 'none';
+
+        // The footer count is a second, always-visible place for the message.
+        const infoEl = document.getElementById('projectsTableInfo');
+        if (infoEl) {
+            infoEl.dataset.previousText = infoEl.textContent;
+            infoEl.textContent = message;
+        }
+    };
+
+    window.hideProjectsLoading = function() {
+        const overlay = document.getElementById('projectsTableLoading');
+        if (overlay) overlay.style.display = 'none';
+        const table = document.getElementById('allprojectsTable');
+        if (table) {
+            table.style.opacity = '';
+            table.style.pointerEvents = '';
+        }
+    };
+
     // Loads the first page for a month, or the next page when append is true.
     window.loadProjectsTable = function(month, append) {
         const view = window.projectsView;
         const btn = document.getElementById('loadMoreProjectsBtn');
+        const monthSelect = document.getElementById('monthFilter');
         const offset = append ? view.loaded : 0;
 
         if (append && btn) {
             btn.disabled = true;
             btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Loading...';
+        } else {
+            window.showProjectsLoading(month);
+            if (monthSelect) monthSelect.disabled = true;
         }
 
         const url = '/api/projects-table?month=' + encodeURIComponent(month || 'all') +
@@ -31830,7 +31907,6 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
 
                 if (infoEl) infoEl.dataset.loaded = view.loaded;
-                const monthSelect = document.getElementById('monthFilter');
                 if (monthSelect) monthSelect.value = view.month;
 
                 if (btn) {
@@ -31846,7 +31922,17 @@ document.addEventListener('DOMContentLoaded', function() {
                     btn.disabled = false;
                     btn.innerHTML = '<i class="bi bi-exclamation-triangle"></i> Error loading';
                 }
+                const infoEl = document.getElementById('projectsTableInfo');
+                if (infoEl && infoEl.dataset.previousText !== undefined) {
+                    infoEl.textContent = infoEl.dataset.previousText;
+                }
                 return null;
+            })
+            .then(result => {
+                // Always clear the overlay and re-enable the filter, even on error.
+                window.hideProjectsLoading();
+                if (monthSelect) monthSelect.disabled = false;
+                return result;
             });
     };
 
@@ -42612,11 +42698,23 @@ document.addEventListener('DOMContentLoaded', function(){
 
 <script>
 // ===== TODAY STATS SLIDING BAR =====
+function setTodayStatsLoading(isLoading) {
+    var placeholder = document.getElementById('todayStatsLoading');
+    if (placeholder) placeholder.classList.toggle('hidden', !isLoading);
+}
+
 function loadTodayStats() {
+    if (!document.getElementById('tsProjects')) return;
+    // The bar stays hidden until data arrives; show a spinner meanwhile so a
+    // slow query looks like work in progress instead of a missing bar.
+    var bar = document.getElementById('todayStatsBar');
+    var firstLoad = !(bar && bar.classList.contains('loaded'));
+    if (firstLoad) setTodayStatsLoading(true);
+
     fetch('/api/today-stats')
         .then(function(r) { return r.json(); })
         .then(function(data) {
-            if (!data.success || !data.data) return;
+            if (!data.success || !data.data) { setTodayStatsLoading(false); return; }
             var d = data.data;
             // Update sliding bar stats
             document.getElementById('tsProjects').textContent = d.projects_captured;
@@ -42645,12 +42743,15 @@ function loadTodayStats() {
                 }
                 clones.forEach(function(el) { track.appendChild(el); });
             }
-            // Show the bar with animation
+            // Swap the placeholder for the real bar
+            setTodayStatsLoading(false);
             var bar = document.getElementById('todayStatsBar');
             if (bar) bar.classList.add('loaded');
         })
         .catch(function(err) {
             console.error('Today stats error:', err);
+            // Leave the bar hidden but stop spinning forever.
+            setTodayStatsLoading(false);
         });
 }
 // Auto-refresh today stats every 30 seconds
@@ -43116,6 +43217,31 @@ function escAttr(str) {
     pointer-events: none;
     opacity: 0;
     transition: opacity 0.3s ease;
+}
+/* Placeholder shown while the today-stats numbers are still on their way, so the
+   navigation bar never looks empty/broken on a slow first load. */
+.today-stats-loading {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.62rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+    background: rgba(30,42,86,0.05);
+    border: 1px solid rgba(30,42,86,0.10);
+    border-radius: 20px;
+    padding: 2px 10px;
+    margin-right: 8px;
+    white-space: nowrap;
+}
+.today-stats-loading .spinner-border {
+    width: 0.7rem;
+    height: 0.7rem;
+    border-width: 2px;
+    color: var(--crimson-bright, #C12B3E);
+}
+.today-stats-loading.hidden {
+    display: none;
 }
 .today-stats-bar.loaded {
     max-width: 680px;
