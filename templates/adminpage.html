@@ -5984,9 +5984,6 @@ window.editQuotationFromPortal = window.editQuotationFromPortal || function(qId)
                                 </div>
                                 <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 2px;font-size:0.7rem;color:var(--text-muted);">
                                     <span id="projectsTableInfo" data-month="{{ selected_month }}" data-total="{{ projects_table_total }}" data-loaded="{{ projects_table_loaded }}"></span>
-                                    <button class="btn btn-primary" id="loadMoreProjectsBtn" style="padding:4px 12px;display:none;" onclick="loadMoreProjects()">
-                                        <i class="bi bi-plus-circle"></i> Load More Projects
-                                    </button>
                                 </div>
                             </div>
                         </div>
@@ -31697,9 +31694,10 @@ document.addEventListener('DOMContentLoaded', function() {
     // [0]=momid, [1]=clientname, [10]=projectname, [13]=projectadministratorname, [14]=projectstartdate, [58]=id, [59]=QREF (Quotation Ref), [60]=Action
     // All other columns (2-9, 11-12, 15-57) are hidden for cleaner display
 
-    // Month / paging state of the projects table. Only one page of rows lives in
-    // the browser, so a month change or "Load More" asks the server for rows.
-    window.projectsView = { month: 'all', total: 0, loaded: 0 };
+    // Month / paging / search state of the projects table. The first page is
+    // rendered with the page, the rest arrive in the background, and a month
+    // change or search asks the server for rows.
+    window.projectsView = { month: 'all', total: 0, loaded: 0, search: '', reqSeq: 0, loading: false };
 
     // Takes the month, totals and row count from the freshly rendered table.
     window.syncProjectsViewFromDom = function() {
@@ -31715,6 +31713,7 @@ document.addEventListener('DOMContentLoaded', function() {
     // Copies the month/total/row count from a freshly fetched copy of the portal
     // (used when the projects table is swapped in place after a save).
     window.syncProjectsInfoFromDoc = function(doc) {
+        const activeSearch = (window.projectsView && window.projectsView.search) || '';
         const fresh = doc.getElementById('projectsTableInfo');
         const current = document.getElementById('projectsTableInfo');
         if (!fresh || !current) return;
@@ -31722,10 +31721,54 @@ document.addEventListener('DOMContentLoaded', function() {
             if (fresh.dataset[key] !== undefined) current.dataset[key] = fresh.dataset[key];
         });
         window.syncProjectsViewFromDom();
+        // The freshly fetched page holds the unfiltered first page, so put the
+        // active search back (it is filtered on the server).
+        if (activeSearch) {
+            window.loadProjectsTable(window.projectsView.month, false, activeSearch, true)
+                .then(function(res) { if (res) window.autoLoadRemainingProjects(50); });
+        } else {
+            window.autoLoadRemainingProjects(50);
+        }
+    };
+
+    // Loads the pages that did not fit in the first response in the background,
+    // one page at a time, so every project ends up in the table without a
+    // "Load More" click and without delaying the first paint. A newer search or
+    // month change cancels the run.
+    let projectsAutoLoadTimer = null;
+    window.autoLoadRemainingProjects = function(delay) {
+        if (projectsAutoLoadTimer) {
+            clearTimeout(projectsAutoLoadTimer);
+            projectsAutoLoadTimer = null;
+        }
+        const view = window.projectsView;
+        if (!view || view.loaded >= view.total) return;
+        projectsAutoLoadTimer = setTimeout(function() {
+            projectsAutoLoadTimer = null;
+            const v = window.projectsView;
+            if (v.loaded >= v.total) return;
+            // A first page (month change / search) is still being fetched; wait
+            // for it instead of appending rows for the previous query.
+            if (v.loading) {
+                window.autoLoadRemainingProjects(100);
+                return;
+            }
+            const seqBefore = v.reqSeq;
+            const loadedBefore = v.loaded;
+            window.loadProjectsTable(v.month, true, v.search || '', true).then(function(res) {
+                // A newer search / month request took over.
+                if (!res || window.projectsView.reqSeq !== seqBefore + 1) return;
+                // No new rows arrived (rows changed under us) - stop rather than loop.
+                if (window.projectsView.loaded <= loadedBefore) return;
+                if (window.projectsView.loaded < window.projectsView.total) {
+                    window.autoLoadRemainingProjects(50);
+                }
+            });
+        }, delay || 50);
     };
 
     // Applies the "N entries" dropdown to the rows that currently match the
-    // search box, and keeps the footer count / Load More button in step.
+    // search box, and keeps the footer count in step.
     window.applyProjectsEntryLimit = function() {
         const table = document.getElementById('allprojectsTable');
         if (!table) return;
@@ -31753,14 +31796,13 @@ document.addEventListener('DOMContentLoaded', function() {
             const monthLabel = monthSelect && monthSelect.selectedIndex >= 0
                 ? monthSelect.options[monthSelect.selectedIndex].textContent.trim()
                 : 'All';
-            const scope = (view.month === 'all' || monthLabel === 'All')
-                ? 'in total'
-                : 'deposited in ' + monthLabel;
+            const scope = view.search
+                ? 'matching “' + view.search + '”'
+                : ((view.month === 'all' || monthLabel === 'All')
+                    ? 'in total'
+                    : 'deposited in ' + monthLabel);
             infoEl.textContent = `Showing ${shown} of ${rows.length} entries · ${view.total} project${view.total === 1 ? '' : 's'} ${scope}`;
         }
-
-        const btn = document.getElementById('loadMoreProjectsBtn');
-        if (btn) btn.style.display = (view.loaded < view.total) ? 'inline-block' : 'none';
     };
 
     // Replaces the whole table (and any DataTables wrapper left behind) with the
@@ -31866,27 +31908,33 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     };
 
-    // Loads the first page for a month, or the next page when append is true.
-    window.loadProjectsTable = function(month, append) {
+    // Loads the first page for a month (and search term), or the next page when
+    // append is true. quiet skips the full-table loading overlay, which suits
+    // live typing in the search box and the background page loads.
+    window.loadProjectsTable = function(month, append, search, quiet) {
         const view = window.projectsView;
-        const btn = document.getElementById('loadMoreProjectsBtn');
         const monthSelect = document.getElementById('monthFilter');
         const offset = append ? view.loaded : 0;
+        const term = (search === undefined || search === null)
+            ? (view.search || '')
+            : String(search).trim();
+        const seq = (view.reqSeq = (view.reqSeq || 0) + 1);
+        view.loading = true;
 
-        if (append && btn) {
-            btn.disabled = true;
-            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Loading...';
-        } else {
+        if (!append && !quiet) {
             window.showProjectsLoading(month);
             if (monthSelect) monthSelect.disabled = true;
         }
 
-        const url = '/api/projects-table?month=' + encodeURIComponent(month || 'all') +
-                    '&offset=' + offset + '&limit=200';
+        let url = '/api/projects-table?month=' + encodeURIComponent(month || 'all') +
+                  '&offset=' + offset + '&limit=200';
+        if (term) url += '&search=' + encodeURIComponent(term);
 
         return fetch(url, { credentials: 'include' })
             .then(r => r.json())
             .then(res => {
+                // A newer search / month request has taken over.
+                if (seq !== view.reqSeq) return null;
                 if (!res.success) throw new Error(res.error || 'Could not load projects');
 
                 const infoEl = document.getElementById('projectsTableInfo');
@@ -31897,6 +31945,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 }
                 view.month = res.month;
                 view.total = res.total;
+                view.search = res.search || '';
 
                 if (append) {
                     view.loaded += window.appendProjectsRows(res.table_html);
@@ -31909,27 +31958,23 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (infoEl) infoEl.dataset.loaded = view.loaded;
                 if (monthSelect) monthSelect.value = view.month;
 
-                if (btn) {
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="bi bi-plus-circle"></i> Load More Projects';
-                }
                 window.applyProjectsEntryLimit();
                 return res;
             })
             .catch(err => {
+                if (seq !== view.reqSeq) return null;
                 console.error('Projects table load failed:', err);
-                if (btn) {
-                    btn.disabled = false;
-                    btn.innerHTML = '<i class="bi bi-exclamation-triangle"></i> Error loading';
-                }
                 const infoEl = document.getElementById('projectsTableInfo');
-                if (infoEl && infoEl.dataset.previousText !== undefined) {
+                if (!quiet && infoEl && infoEl.dataset.previousText !== undefined) {
                     infoEl.textContent = infoEl.dataset.previousText;
                 }
                 return null;
             })
             .then(result => {
-                // Always clear the overlay and re-enable the filter, even on error.
+                // Clear the overlay and re-enable the filter unless a newer
+                // request is still in flight.
+                if (seq !== view.reqSeq) return result;
+                view.loading = false;
                 window.hideProjectsLoading();
                 if (monthSelect) monthSelect.disabled = false;
                 return result;
@@ -32216,21 +32261,33 @@ function setupStickyTableHeaders() {
         const searchInput = document.getElementById('projectsSearch');
         if (searchInput && searchInput.value) searchInput.value = '';
         if (window.dataTable) window.dataTable.search('');
-        if (window.projectsView) window.projectsView.loaded = 0;
+        if (window.projectsView) {
+            window.projectsView.loaded = 0;
+            window.projectsView.search = '';
+        }
         // Keep the month in the URL so a refresh stays on the same month.
         try {
             const url = new URL(window.location.href);
             url.searchParams.set('month', selectedMonth);
             window.history.replaceState({}, '', url);
         } catch (e) { /* older browsers: month simply resets on refresh */ }
-        window.loadProjectsTable(selectedMonth, false);
+        window.loadProjectsTable(selectedMonth, false)
+            .then(function(res) { if (res) window.autoLoadRemainingProjects(50); });
     });
 
-    // Custom search input for projects table
-    document.getElementById('projectsSearch')?.addEventListener('keyup', function() {
-        if (window.dataTable) {
-            window.dataTable.search(this.value).draw();
-        }
+    // Custom search input for projects table. Matching happens on the server so
+    // every project is searched (not just the rows already loaded); the local
+    // DataTables search narrows the visible rows instantly while the debounced
+    // request is in flight.
+    let projectsSearchTimer = null;
+    document.getElementById('projectsSearch')?.addEventListener('input', function() {
+        const term = (this.value || '').trim();
+        if (window.dataTable) window.dataTable.search(term).draw(false);
+        if (projectsSearchTimer) clearTimeout(projectsSearchTimer);
+        projectsSearchTimer = setTimeout(function() {
+            window.loadProjectsTable(window.projectsView.month, false, term, true)
+                .then(function(res) { if (res) window.autoLoadRemainingProjects(50); });
+        }, 350);
     });
 
     // Entry count dropdown - show/hide rows in projects table
@@ -32238,9 +32295,10 @@ function setupStickyTableHeaders() {
         window.applyProjectsEntryLimit();
     });
 
-    // Footer count and Load More visibility for the first page
+    // Footer count, then fill in the remaining pages in the background.
     window.syncProjectsViewFromDom();
     window.applyProjectsEntryLimit();
+    window.autoLoadRemainingProjects(250);
 });
 
 </script>
@@ -39640,19 +39698,6 @@ function reloadCurrentTab() {
 
 // --- Scroll to top ---
 function scrollToTop() { window.scrollTo({ top: 0, behavior: 'smooth' }); }
-
-// --- Load More Projects (server-side pagination) ---
-// Rows for the next page are rendered by the server, so the appended rows keep
-// the same columns (and month) as the rest of the table.
-function loadMoreProjects() {
-    if (!window.projectsView) return;
-    if (window.projectsView.loaded >= window.projectsView.total) {
-        const btn = document.getElementById('loadMoreProjectsBtn');
-        if (btn) { btn.innerHTML = 'All projects loaded'; btn.disabled = true; }
-        return;
-    }
-    window.loadProjectsTable(window.projectsView.month, true);
-}
 
 // Red over-cost flags on the building projects portal (quotation base vs linked POs)
 function markOvercostProjects(){

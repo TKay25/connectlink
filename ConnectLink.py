@@ -37046,18 +37046,30 @@ def compute_payment_stats(payment_df, payment_state, current_date=None):
 PROJECTS_TABLE_PAGE_SIZE = 200
 
 
-def build_projects_table_html(cursor, month=None, offset=0, limit=PROJECTS_TABLE_PAGE_SIZE):
+def build_projects_table_html(cursor, month=None, offset=0, limit=PROJECTS_TABLE_PAGE_SIZE, search=None):
     """Render the projects table (or one page of it) for the projects portal.
 
-    The portal keeps only one page of rows in the browser, so the month filter
-    and the "Load More" button ask this helper for the rows they need instead of
-    filtering whatever rows happened to be in the first page.
+    The portal keeps only one page of rows in the browser, so the month filter,
+    the search box and the "Load More" button ask this helper for the rows they
+    need instead of filtering whatever rows happened to be in the first page.
     """
-    where_sql = ''
+    where_clauses = []
     where_params = []
     if month:
-        where_sql = "WHERE TO_CHAR(datedepositorbullet, 'YYYY-MM') = %s"
+        where_clauses.append("TO_CHAR(datedepositorbullet, 'YYYY-MM') = %s")
         where_params.append(month)
+    if search:
+        like = f"%{search}%"
+        search_columns = [
+            'clientname', 'clientemail', 'clientwanumber', 'projectname',
+            'projectlocation', 'projectdescription', 'projectadministratorname',
+            'quotation_id', 'id'
+        ]
+        where_clauses.append(
+            '(' + ' OR '.join(f'CAST({col} AS TEXT) ILIKE %s' for col in search_columns) + ')'
+        )
+        where_params.extend([like] * len(search_columns))
+    where_sql = ('WHERE ' + ' AND '.join(where_clauses)) if where_clauses else ''
 
     cursor.execute(f"SELECT COUNT(*) FROM connectlinkdatabase {where_sql}", where_params)
     total = int(cursor.fetchone()[0] or 0)
@@ -38685,16 +38697,21 @@ def api_projects_table():
     limit = request.args.get('limit', PROJECTS_TABLE_PAGE_SIZE, type=int) or PROJECTS_TABLE_PAGE_SIZE
     limit = max(1, min(limit, 500))
 
+    # The search box searches the whole table on the server, so projects that
+    # have not been loaded yet (the "Load More" pages) are matched too.
+    search = (request.args.get('search') or '').strip()[:100] or None
+
     try:
         with get_db() as (cursor, connection):
             table_html, total, loaded = build_projects_table_html(
-                cursor, month=month, offset=offset, limit=limit
+                cursor, month=month, offset=offset, limit=limit, search=search
             )
 
         return jsonify({
             'success': True,
             'table_html': table_html,
             'month': month or 'all',
+            'search': search or '',
             'offset': offset,
             'limit': limit,
             'total': total,
