@@ -22458,6 +22458,7 @@ function initializeDataTableForProjects() {
 
     if (typeof window.syncProjectsViewFromDom === 'function') window.syncProjectsViewFromDom();
     if (typeof window.applyProjectsEntryLimit === 'function') window.applyProjectsEntryLimit();
+    if (typeof window.guardDataTableSearchAutofill === 'function') window.guardDataTableSearchAutofill();
     
     console.log('DataTable reinitialized with', table.rows.length, 'rows');
     
@@ -32169,6 +32170,10 @@ $(document).ready(function() {
     if (typeof setupStickyTableHeaders === 'function') {
         setupStickyTableHeaders();
     }
+    // The DataTables are live now, so their search boxes exist to be guarded.
+    if (typeof guardDataTableSearchAutofill === 'function') {
+        guardDataTableSearchAutofill();
+    }
 });
 
 /**
@@ -32224,33 +32229,127 @@ function setupStickyTableHeaders() {
         }
     });
 }
-    
-    // The search box ships read-only so the browser never autofills it; the
-    // attribute is dropped as soon as the user reaches the field.
+
+/**
+ * Browser autofill keeps dropping the signed-in email into search boxes, and
+ * DataTables builds its own input for every table. Keep those inputs clear of
+ * autofill: read-only until the user reaches them, and any value the browser
+ * injects without focus is wiped (including the filter it applied).
+ */
+function guardDataTableSearchAutofill() {
+    const clearValue = function(input) {
+        if (!input || input.dataset.userTyped === '1') return false;
+        if ((input.value || '').indexOf('@') === -1) return false;
+        input.value = '';
+        input.dataset.userTyped = '';
+        let table = null;
+        const container = input.closest('.container2, .table-scroll-container');
+        if (container) table = container.querySelector('table.dataTable');
+        if (!table && input.getAttribute('aria-controls')) {
+            table = document.getElementById(input.getAttribute('aria-controls'));
+        }
+        if (table && window.jQuery && jQuery.fn.DataTable && jQuery.fn.DataTable.isDataTable(table)) {
+            jQuery(table).DataTable().search('').draw(false);
+        }
+        return true;
+    };
+
+    document.querySelectorAll('.dataTables_filter input').forEach(function(input) {
+        if (input.dataset.autofillGuarded === '1') {
+            clearValue(input);   // catch autofill that arrived after the guard
+            return;
+        }
+        input.dataset.autofillGuarded = '1';
+        input.setAttribute('autocomplete', 'off');
+        input.setAttribute('autocorrect', 'off');
+        input.setAttribute('autocapitalize', 'off');
+        input.setAttribute('spellcheck', 'false');
+        input.setAttribute('data-lpignore', 'true');
+
+        // Read-only inputs are skipped by browser autofill.
+        if (!input.hasAttribute('readonly')) {
+            input.setAttribute('readonly', 'readonly');
+            ['focus', 'pointerdown'].forEach(function(evt) {
+                input.addEventListener(evt, function() {
+                    input.removeAttribute('readonly');
+                }, { once: true });
+            });
+        }
+
+        // Once the user types, their text is never treated as autofill.
+        input.addEventListener('keydown', function() {
+            input.dataset.userTyped = '1';
+        }, { once: true });
+
+        // Autofill writes without focusing the box; drop that value and undo
+        // the table filter it caused.
+        input.addEventListener('input', function() {
+            if (document.activeElement !== input) clearValue(input);
+        });
+        ['focus', 'pointerdown'].forEach(function(evt) {
+            input.addEventListener(evt, function() {
+                if (input.dataset.userTyped !== '1') clearValue(input);
+            });
+        });
+
+        clearValue(input);
+    });
+}
+// The projects-table refresh (initializeDataTableForProjects) runs outside
+// this closure, so expose the guard for the fresh DataTable it creates.
+window.guardDataTableSearchAutofill = guardDataTableSearchAutofill;
+
+    // The projects search box ships read-only so the browser never autofills
+    // it; the attribute is dropped as soon as the user reaches the field.
     const projectsSearchBox = document.getElementById('projectsSearch');
+
+    // Wipes whatever the browser autofilled and undoes the local + server-side
+    // filtering it may have triggered (the email is not a real search).
+    const resetProjectsSearch = function() {
+        if (!projectsSearchBox) return;
+        projectsSearchBox.value = '';
+        if (window.dataTable) window.dataTable.search('').draw(false);
+        if (window.projectsView && window.projectsView.search) {
+            window.projectsView.search = '';
+            window.loadProjectsTable(window.projectsView.month, false, '', true);
+        }
+    };
+
     if (projectsSearchBox) {
         if (projectsSearchBox.hasAttribute('readonly')) {
-            ['focus', 'pointerdown', 'keydown'].forEach(function(evt) {
+            ['focus', 'pointerdown'].forEach(function(evt) {
                 projectsSearchBox.addEventListener(evt, function() {
                     projectsSearchBox.removeAttribute('readonly');
                 }, { once: true });
             });
         }
+        // The first key press marks the value as typed by the user, so an
+        // intentional email search is never wiped later.
+        projectsSearchBox.addEventListener('keydown', function() {
+            projectsSearchBox.dataset.userTyped = '1';
+        }, { once: true });
+        ['focus', 'pointerdown'].forEach(function(evt) {
+            projectsSearchBox.addEventListener(evt, function() {
+                if (projectsSearchBox.dataset.userTyped !== '1') {
+                    clearProjectsSearchAutofill();
+                }
+            });
+        });
     }
 
     // The browser likes to autofill this box with the signed-in email; clear any
     // address it drops in, on load and again once autofill has had a chance to run.
-    const clearProjectsSearchAutofill = function() {
-        const input = document.getElementById('projectsSearch');
-        if (!input) return;
-        const value = (input.value || '').trim();
+    function clearProjectsSearchAutofill() {
+        if (!projectsSearchBox) return;
+        if (projectsSearchBox.dataset.userTyped === '1') return;   // real typing
+        const value = (projectsSearchBox.value || '').trim();
         if (value === '' || value.indexOf('@') === -1) return;   // keep real searches
-        input.value = '';
-        if (window.dataTable) window.dataTable.search('').draw(false);
-    };
+        resetProjectsSearch();
+    }
     clearProjectsSearchAutofill();
     setTimeout(clearProjectsSearchAutofill, 250);
     setTimeout(clearProjectsSearchAutofill, 1000);
+    setTimeout(clearProjectsSearchAutofill, 2500);
     window.addEventListener('pageshow', clearProjectsSearchAutofill);
 
     // Month filter - rows for the chosen month come from the server, because
@@ -32280,6 +32379,12 @@ function setupStickyTableHeaders() {
     // request is in flight.
     let projectsSearchTimer = null;
     document.getElementById('projectsSearch')?.addEventListener('input', function() {
+        // Browser autofill can write into the box while the user is not in it.
+        // Ignore that value instead of searching for the signed-in email.
+        if (document.activeElement !== this) {
+            clearProjectsSearchAutofill();
+            return;
+        }
         const term = (this.value || '').trim();
         if (window.dataTable) window.dataTable.search(term).draw(false);
         if (projectsSearchTimer) clearTimeout(projectsSearchTimer);
@@ -32298,6 +32403,14 @@ function setupStickyTableHeaders() {
     window.syncProjectsViewFromDom();
     window.applyProjectsEntryLimit();
     window.autoLoadRemainingProjects(250);
+
+    // Keep every DataTables search input clear of browser autofill, and re-run
+    // a few times because Chrome can fill them after the page has loaded.
+    guardDataTableSearchAutofill();
+    setTimeout(guardDataTableSearchAutofill, 250);
+    setTimeout(guardDataTableSearchAutofill, 1000);
+    setTimeout(guardDataTableSearchAutofill, 2500);
+    window.addEventListener('pageshow', guardDataTableSearchAutofill);
 });
 
 </script>
