@@ -37899,6 +37899,29 @@ def download_inventory_excel():
         print(f"Error generating inventory Excel: {e}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
+def _cashflow_parse_date(value):
+    """Parse a report date cell (date/datetime/ISO string) to a date, else None."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return datetime.strptime(str(value)[:10], '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return None
+
+
+def _cashflow_installment_status(due_date, paid_date, today):
+    """'paid', 'overdue' or 'due' for one installment - the dashboard's rules."""
+    if paid_date is not None:
+        return 'paid'
+    if due_date is not None and due_date < today:
+        return 'overdue'
+    return 'due'
+
+
 @app.route('/export_cashflow', methods=['POST'])
 def export_cashflow():
     """Generate cashflow Excel file with months in chronological order and proper styling"""
@@ -37926,7 +37949,10 @@ def export_cashflow():
                     installment7duedate, installment7amount,
                     installment8duedate, installment8amount,
                     installment9duedate, installment9amount,
-                    installment10duedate, installment10amount
+                    installment10duedate, installment10amount,
+                    installment1date, installment2date, installment3date, installment4date,
+                    installment5date, installment6date, installment7date, installment8date,
+                    installment9date, installment10date
                 FROM connectlinkdatabase 
                 WHERE totalcontractamount > 0
                 ORDER BY datedepositorbullet
@@ -37986,6 +38012,10 @@ def export_cashflow():
             
             # Create main data
             main_data = []
+            # Per-project, per-month installment state for the DETAILS sheet
+            # (paid / overdue / due colours), filled while rows are built.
+            detail_status = []
+            today = datetime.now().date()
             
             for row in rows:
                 client_name = row[0] or ""
@@ -38025,12 +38055,15 @@ def export_cashflow():
                     row_data[month] = None
                 
                 # Add installment amounts
+                status_row = {}
                 for i in range(10):
                     due_date_idx = 6 + (i * 2)
                     amount_idx = 7 + (i * 2)
-                    
+                    paid_date_idx = 26 + i
+
                     due_date = row[due_date_idx]
                     amount = row[amount_idx]
+                    paid_date = row[paid_date_idx] if len(row) > paid_date_idx else None
                     
                     if due_date and amount:
                         try:
@@ -38044,10 +38077,16 @@ def export_cashflow():
                             
                             if amount_val > 0 and month_str in row_data:
                                 row_data[month_str] = amount_val
+                                status_row[month_str] = _cashflow_installment_status(
+                                    _cashflow_parse_date(due_date),
+                                    _cashflow_parse_date(paid_date),
+                                    today,
+                                )
                         except:
                             continue
                 
                 main_data.append(row_data)
+                detail_status.append(status_row)
             
             # Create DataFrames - UPDATED to include "Total Contract Amount"
             detail_columns = ['Project Month', 'Payment Method', 'Client Name', 'Project Name',
@@ -38195,6 +38234,30 @@ def export_cashflow():
                                 cell = ws.cell(row=row, column=col)
                                 if cell.value is not None and isinstance(cell.value, (int, float)):
                                     cell.number_format = '#,##0.00'
+
+                        # Colour the installment cells: paid = green, overdue =
+                        # red, still due = yellow. Rows in detail_status follow
+                        # the same order as the data rows written to the sheet.
+                        status_fills = {
+                            'paid': PatternFill(start_color='C6EFCE', end_color='C6EFCE', fill_type='solid'),
+                            'overdue': PatternFill(start_color='FFC7CE', end_color='FFC7CE', fill_type='solid'),
+                            'due': PatternFill(start_color='FFEB9C', end_color='FFEB9C', fill_type='solid'),
+                        }
+                        status_fonts = {
+                            'paid': Font(color='006100'),
+                            'overdue': Font(color='9C0006'),
+                            'due': Font(color='9C6500'),
+                        }
+                        first_month_col = 8  # A-G are the project columns, H+ are months
+                        for offset, status_row in enumerate(detail_status):
+                            excel_row = header_row + 1 + offset
+                            for month_idx, month in enumerate(month_list):
+                                status = status_row.get(month)
+                                if not status:
+                                    continue
+                                cell = ws.cell(row=excel_row, column=first_month_col + month_idx)
+                                cell.fill = status_fills[status]
+                                cell.font = status_fonts[status]
                     
                     # For SUMMARY sheets
                     elif sheet_name in ['SUMMARY BY MONTH', 'SUMMARY BY PAYMENT METHOD']:
