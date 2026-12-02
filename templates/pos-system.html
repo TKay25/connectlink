@@ -7480,6 +7480,9 @@ body.dark-theme #analyticsPage .an-kpi-delta.down { color: #FCA5A5; background: 
             <button type="button" class="pmq-btn" onclick="openDayEndReport()" title="End of Day report">
                 <i class="fas fa-calendar-check"></i><span>End of Day</span>
             </button>
+            <button type="button" class="pmq-btn" onclick="openMobileSalesPdf()" title="Export a Sales report for any date range">
+                <i class="fas fa-file-pdf"></i><span>Sales Report</span>
+            </button>
             <button type="button" class="pmq-btn" data-admin-only onclick="toggleAuditReport()" title="Stock audit report">
                 <i class="fas fa-clipboard-list"></i><span>Audit Report</span>
             </button>
@@ -15539,6 +15542,334 @@ function renderFilteredTransactions() {
         XLSX.utils.book_append_sheet(wb, ws, 'Day End Report');
         XLSX.writeFile(wb, `day_end_report_${data.date}.xlsx`);
         showToast('Day End Report exported!', 'success');
+    }
+
+    // The Day End report as a one-page management PDF, built with jsPDF +
+    // autoTable and styled like the Sales & Profit export: navy header band,
+    // the day in four figures, then one row per cashier and the day's total.
+    async function exportDayEndPdf() {
+        if (!dayEndReportData) { showToast('Generate the report first', 'error'); return; }
+        const data = dayEndReportData;
+
+        if (typeof window.jspdf === 'undefined' || !window.jspdf.jsPDF ||
+            !window.jspdf.jsPDF.API || typeof window.jspdf.jsPDF.API.autoTable !== 'function') {
+            // A till whose CDN copy never loaded can still get the same summary
+            // out through the browser's own print dialog.
+            printDayEndHtml(buildDayEndPrintHtml(data));
+            return;
+        }
+
+        logPosActivity('download', 'Downloaded Day End Report to PDF');
+
+        const money = salesReportMoney;
+        const cashiers = data.cashiers || [];
+        const pm = data.payment_methods || {};
+        const multiBranch = !!(data.multi_branch && (data.branches || []).length > 1);
+
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+        const pageW = doc.internal.pageSize.getWidth();
+        const pageH = doc.internal.pageSize.getHeight();
+        const margin = 26;
+        const NAVY = [22, 37, 92];
+        const GREEN = [4, 120, 87];
+        const ZEBRA = [245, 247, 251];
+
+        // ---- Header band ----
+        doc.setFillColor(NAVY[0], NAVY[1], NAVY[2]);
+        doc.rect(0, 0, pageW, 54, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(15);
+        doc.text('Day End Report', margin, 22);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.setTextColor(255, 210, 218);
+        doc.text('ConnectLink Hardware', pageW - margin, 18, { align: 'right' });
+        doc.setFontSize(8);
+        doc.setTextColor(196, 204, 222);
+        doc.text('Day: ' + (data.date || '') + (data.scope ? '  ·  ' + data.scope : ''),
+            pageW - margin, 33, { align: 'right', maxWidth: pageW / 2 });
+        doc.text('Generated: ' + new Date().toLocaleString(), pageW - margin, 46, { align: 'right' });
+
+        // ---- The day in four figures ----
+        const chips = [
+            ['Total Sales', money(data.grand_total)],
+            ['Transactions', String(data.transaction_count || 0)],
+            ['Cashiers', String(cashiers.length)],
+            ['Layby Received', money(data.layby_total)]
+        ];
+        const gap = 10;
+        const chipW = (pageW - margin * 2 - gap * (chips.length - 1)) / chips.length;
+        chips.forEach(function (chip, i) {
+            const x = margin + i * (chipW + gap);
+            doc.setFillColor(244, 246, 252);
+            doc.setDrawColor(222, 226, 234);
+            doc.roundedRect(x, 68, chipW, 46, 4, 4, 'FD');
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(13);
+            doc.setTextColor(NAVY[0], NAVY[1], NAVY[2]);
+            doc.text(String(chip[1]), x + chipW / 2, 91, { align: 'center', maxWidth: chipW - 10 });
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(6.5);
+            doc.setTextColor(105, 111, 124);
+            doc.text(String(chip[0]).toUpperCase(), x + chipW / 2, 105, { align: 'center', maxWidth: chipW - 10 });
+        });
+
+        // ---- Notes (period scope) ----
+        let tableTitleY = 138;
+        const notes = [];
+        if (data.department_scoped) {
+            notes.push('Figures are the ' + (data.department_label || 'selected department') +
+                       ' share of each sale, not the whole receipt.');
+        }
+        if (Number(data.layby_total || 0) > 0.004) {
+            notes.push('Includes ' + money(data.layby_total) +
+                       ' received on laybys this day, counted when the money was received.');
+        }
+        if (notes.length) {
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(8);
+            doc.setTextColor(90, 98, 115);
+            doc.text(notes.join('  '), margin, 128, { maxWidth: pageW - margin * 2 });
+            tableTitleY = 145;
+        }
+
+        // ---- One row per cashier ----
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(NAVY[0], NAVY[1], NAVY[2]);
+        doc.text('Day by Cashier', margin, tableTitleY);
+
+        const head = multiBranch
+            ? [['Branch', 'Cashier', 'Sales', 'Cash', 'Card', 'Transfer', 'Layby']]
+            : [['Cashier', 'Sales', 'Cash', 'Card', 'Transfer', 'Layby']];
+        const body = cashiers.map(function (c) {
+            const cpm = c.payment_methods || {};
+            const cells = multiBranch ? [String(c.branch_name || '')] : [];
+            cells.push(String(c.cashier || ''));
+            cells.push({ content: money(c.total), styles: { fontStyle: 'bold' } });
+            cells.push(money(cpm.cash));
+            cells.push(money(cpm.card));
+            cells.push(money(cpm.transfer));
+            cells.push({ content: money(c.layby_collected), styles: { textColor: GREEN } });
+            return cells;
+        });
+        if (!body.length) {
+            body.push([{ content: 'No transactions on this day.', colSpan: head[0].length,
+                         styles: { halign: 'center', fontStyle: 'italic' } }]);
+        }
+        const foot = [];
+        if (multiBranch) foot.push('');
+        foot.push('TOTAL');
+        foot.push({ content: money(data.grand_total), styles: { textColor: NAVY } });
+        foot.push(money(pm.cash));
+        foot.push(money(pm.card));
+        foot.push(money(pm.transfer));
+        foot.push({ content: money(data.layby_total), styles: { textColor: GREEN } });
+
+        doc.autoTable({
+            startY: tableTitleY + 8,
+            head: head,
+            body: body,
+            foot: [foot],
+            margin: { left: margin, right: margin, top: 46, bottom: 40 },
+            theme: 'grid',
+            tableWidth: 'auto',
+            styles: { font: 'helvetica', fontSize: 8.5, cellPadding: 4, textColor: [30, 41, 59],
+                      lineColor: [205, 210, 220], lineWidth: 0.4 },
+            headStyles: { fillColor: NAVY, textColor: 255, fontStyle: 'bold', fontSize: 8, halign: 'center' },
+            footStyles: { fillColor: [241, 245, 249], textColor: [15, 31, 61], fontStyle: 'bold', fontSize: 8.5 },
+            alternateRowStyles: { fillColor: ZEBRA },
+            columnStyles: multiBranch
+                ? { 0: { cellWidth: 120 }, 1: { cellWidth: 140 },
+                    2: { cellWidth: 95, halign: 'right' }, 3: { cellWidth: 95, halign: 'right' },
+                    4: { cellWidth: 95, halign: 'right' }, 5: { cellWidth: 95, halign: 'right' },
+                    6: { cellWidth: 95, halign: 'right' } }
+                : { 0: { cellWidth: 160 },
+                    1: { cellWidth: 105, halign: 'right' }, 2: { cellWidth: 105, halign: 'right' },
+                    3: { cellWidth: 105, halign: 'right' }, 4: { cellWidth: 105, halign: 'right' },
+                    5: { cellWidth: 105, halign: 'right' } },
+            didDrawPage: function () {
+                doc.setFont('helvetica', 'normal');
+                doc.setFontSize(7.5);
+                doc.setTextColor(120, 128, 145);
+                doc.text('ConnectLink Hardware - Day End Report', margin, pageH - 14);
+                const page = doc.internal.getNumberOfPages();
+                doc.text('Page ' + page, pageW - margin, pageH - 14, { align: 'right' });
+            }
+        });
+
+        // ---- Each branch's own total when the day spans shops ----
+        if (multiBranch) {
+            const afterY = (doc.lastAutoTable && doc.lastAutoTable.finalY ? doc.lastAutoTable.finalY : tableTitleY) + 22;
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(10);
+            doc.setTextColor(NAVY[0], NAVY[1], NAVY[2]);
+            doc.text('Day by Branch', margin, afterY);
+            doc.autoTable({
+                startY: afterY + 6,
+                head: [['Branch', 'Sales', 'Cash', 'Card', 'Transfer', 'Layby', 'Sales count']],
+                body: (data.branches || []).map(function (b) {
+                    const bpm = b.payment_methods || {};
+                    return [String(b.branch_name || ''), money(b.total), money(bpm.cash),
+                            money(bpm.card), money(bpm.transfer), money(b.layby_collected),
+                            String(b.transaction_count || 0)];
+                }),
+                margin: { left: margin, right: margin, top: 46, bottom: 40 },
+                theme: 'grid',
+                tableWidth: 'auto',
+                styles: { font: 'helvetica', fontSize: 8.5, cellPadding: 4, textColor: [30, 41, 59],
+                          lineColor: [205, 210, 220], lineWidth: 0.4 },
+                headStyles: { fillColor: NAVY, textColor: 255, fontStyle: 'bold', fontSize: 8, halign: 'center' },
+                alternateRowStyles: { fillColor: ZEBRA },
+                columnStyles: { 0: { cellWidth: 170 }, 1: { cellWidth: 95, halign: 'right' },
+                                2: { cellWidth: 95, halign: 'right' }, 3: { cellWidth: 95, halign: 'right' },
+                                4: { cellWidth: 95, halign: 'right' }, 5: { cellWidth: 95, halign: 'right' },
+                                6: { cellWidth: 70, halign: 'right' } }
+            });
+        }
+
+        doc.save('day_end_report_' + (data.date || toLocalISODate(new Date())) + '.pdf');
+        showToast('Day End Report PDF exported!', 'success');
+    }
+
+    // Fallback for a till without the PDF library: the same summary, printed.
+    function buildDayEndPrintHtml(data) {
+        const money = salesReportMoney;
+        const rows = (data.cashiers || []).map(function (c) {
+            const cpm = c.payment_methods || {};
+            return '<tr>' +
+                '<td style="padding:5px 8px;border:1px solid #E2E8F0;">' +
+                    escapeHtml(String(c.branch_name || '')) + '</td>' +
+                '<td style="padding:5px 8px;border:1px solid #E2E8F0;">' + escapeHtml(String(c.cashier || '')) + '</td>' +
+                '<td style="padding:5px 8px;border:1px solid #E2E8F0;text-align:right;font-weight:bold;">' + money(c.total) + '</td>' +
+                '<td style="padding:5px 8px;border:1px solid #E2E8F0;text-align:right;">' + money((cpm.cash || 0)) + '</td>' +
+                '<td style="padding:5px 8px;border:1px solid #E2E8F0;text-align:right;">' + money((cpm.card || 0)) + '</td>' +
+                '<td style="padding:5px 8px;border:1px solid #E2E8F0;text-align:right;">' + money((cpm.transfer || 0)) + '</td>' +
+                '<td style="padding:5px 8px;border:1px solid #E2E8F0;text-align:right;color:#047857;">' + money(c.layby_collected) + '</td>' +
+                '</tr>';
+        }).join('') || '<tr><td colspan="7" style="padding:6px 8px;border:1px solid #E2E8F0;">No transactions on this day.</td></tr>';
+        const pm = data.payment_methods || {};
+        const head = '<tr>' + ['Branch', 'Cashier', 'Sales', 'Cash', 'Card', 'Transfer', 'Layby']
+            .map(h => '<th style="padding:6px 8px;border:1px solid #CBD5E1;background:#0F1F3D;color:#fff;font-size:10px;text-transform:uppercase;text-align:left;">' + h + '</th>')
+            .join('') + '</tr>';
+        return '<h1>Day End Report</h1>' +
+            '<div style="font-size:11px;color:#334155;margin-bottom:10px;"><strong>Day:</strong> ' +
+                escapeHtml(String(data.date || '')) + ' &middot; ' + escapeHtml(String(data.scope || '')) + '</div>' +
+            '<div style="font-size:11px;color:#334155;margin-bottom:10px;">Total Sales ' + money(data.grand_total) +
+                ' &middot; ' + (data.transaction_count || 0) + ' transaction(s) &middot; ' +
+                (data.cashiers || []).length + ' cashier group(s) &middot; Layby ' + money(data.layby_total) + '</div>' +
+            '<table style="width:100%;border-collapse:collapse;"><thead>' + head + '</thead><tbody>' + rows +
+            '<tr><td colspan="2" style="padding:6px 8px;border:1px solid #E2E8F0;font-weight:bold;">TOTAL</td>' +
+            '<td style="padding:6px 8px;border:1px solid #E2E8F0;text-align:right;font-weight:bold;">' + money(data.grand_total) + '</td>' +
+            '<td style="padding:6px 8px;border:1px solid #E2E8F0;text-align:right;">' + money(pm.cash) + '</td>' +
+            '<td style="padding:6px 8px;border:1px solid #E2E8F0;text-align:right;">' + money(pm.card) + '</td>' +
+            '<td style="padding:6px 8px;border:1px solid #E2E8F0;text-align:right;">' + money(pm.transfer) + '</td>' +
+            '<td style="padding:6px 8px;border:1px solid #E2E8F0;text-align:right;color:#047857;">' + money(data.layby_total) + '</td></tr>' +
+            '</tbody></table>';
+    }
+
+    function printDayEndHtml(html) {
+        const w = window.open('', '_blank');
+        if (!w) { showToast('Allow pop-ups to download the report.', 'error'); return; }
+        w.document.write('<!DOCTYPE html><html><head><title>ConnectLink POS - Day End Report</title>' +
+            '<style>body{font-family:Arial,Helvetica,sans-serif;padding:18px;color:#0F1729;margin:0;}' +
+            'h1{font-size:17px;border-bottom:3px solid #C12B3E;padding-bottom:6px;margin:0 0 4px 0;}' +
+            'table{width:100%;border-collapse:collapse;}td,th{font-size:10.5px;}' +
+            '@page{size:A4 landscape;margin:10mm;}</style></head><body>' + html + '</body></html>');
+        w.document.close();
+        w.focus();
+        setTimeout(() => { try { w.print(); } catch (e) { console.error('Print error:', e); } }, 350);
+    }
+
+    // ---- Mobile: export the Sales & Profit summary for any date range ------
+    // The quickbar replaces the wide Sales & Profit tab on phones, so the same
+    // report has to be reachable from a card. The PDF itself is the SAME builder
+    // the tab uses (exportSalesReportPdf), driven by a temporary __reportScope,
+    // so the mobile export can never drift from the desktop one.
+    function openMobileSalesPdf() {
+        const startEl = document.getElementById('mobileSalesStart');
+        const endEl = document.getElementById('mobileSalesEnd');
+        const errEl = document.getElementById('mobileSalesPdfError');
+        if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+        // Start on the range the till is already showing, so the common case is
+        // one tap: an applied scope wins, otherwise today.
+        const scope = window.__reportScope;
+        if (scope && scope.start && scope.end) {
+            if (startEl) startEl.value = toLocalISODate(scope.start);
+            if (endEl) endEl.value = toLocalISODate(scope.end);
+        } else if (startEl && endEl && !startEl.value) {
+            const today = new Date();
+            startEl.value = toLocalISODate(today);
+            endEl.value = toLocalISODate(today);
+        }
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('mobileSalesPdfModal')).show();
+    }
+
+    // Presets mirror the tab's own period maths (week starts Sunday, month/year
+    // from the first day), so "This Month" means the same days in both places.
+    function setMobileSalesRange(preset) {
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        let start = new Date(today);
+        const end = new Date(today);
+        if (preset === 'week') {
+            start.setDate(today.getDate() - today.getDay());
+        } else if (preset === 'month') {
+            start = new Date(today.getFullYear(), today.getMonth(), 1);
+        } else if (preset === 'year') {
+            start = new Date(today.getFullYear(), 0, 1);
+        }
+        const startEl = document.getElementById('mobileSalesStart');
+        const endEl = document.getElementById('mobileSalesEnd');
+        if (startEl) startEl.value = toLocalISODate(start);
+        if (endEl) endEl.value = toLocalISODate(end);
+        const errEl = document.getElementById('mobileSalesPdfError');
+        if (errEl) errEl.style.display = 'none';
+    }
+
+    async function exportMobileSalesPdf() {
+        const startEl = document.getElementById('mobileSalesStart');
+        const endEl = document.getElementById('mobileSalesEnd');
+        const errEl = document.getElementById('mobileSalesPdfError');
+        const fail = function (message) {
+            if (errEl) { errEl.textContent = message; errEl.style.display = 'block'; }
+            else showToast(message, 'error');
+        };
+        if (errEl) errEl.style.display = 'none';
+
+        if (!startEl || !endEl || !startEl.value || !endEl.value) {
+            return fail('Choose both a start and an end date.');
+        }
+        let start = new Date(startEl.value + 'T00:00:00');
+        let end = new Date(endEl.value + 'T23:59:59');
+        if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+            return fail('Those dates could not be read. Pick them again.');
+        }
+        if (end < start) {                       // typed backwards - swap them
+            const flip = start;
+            start = new Date(end); start.setHours(0, 0, 0, 0);
+            end = new Date(flip); end.setHours(23, 59, 59, 999);
+            if (startEl) startEl.value = toLocalISODate(start);
+            if (endEl) endEl.value = toLocalISODate(end);
+        }
+
+        // The builder reads the APPLIED scope, so give it this one and put the
+        // old one back afterwards: exporting a range must not re-filter the
+        // screens that are already showing.
+        const previousScope = window.__reportScope;
+        window.__reportScope = { period: 'custom', start: start, end: end };
+        try {
+            const modalEl = document.getElementById('mobileSalesPdfModal');
+            if (modalEl) bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+            await exportSalesReportPdf();
+        } catch (e) {
+            console.error('Mobile sales PDF error:', e);
+            showToast('Could not build the sales report PDF', 'error');
+        } finally {
+            window.__reportScope = previousScope;
+        }
     }
 
     async function downloadTransactionsPDF() {
@@ -23963,10 +24294,53 @@ function setupEventListeners() {
                     </div>
                     <button class="btn btn-primary btn-sm" onclick="loadDayEndReport()"><i class="fas fa-sync me-1"></i>Generate Report</button>
                     <button class="btn btn-success btn-sm" onclick="exportDayEndExcel()"><i class="fas fa-file-excel me-1"></i>Export Excel</button>
+                    <button class="btn btn-danger btn-sm" onclick="exportDayEndPdf()"><i class="fas fa-file-pdf me-1"></i>Export PDF</button>
                 </div>
                 <div id="dayEndSummary" class="row g-2 mb-3"></div>
                 <ul class="nav nav-tabs" id="dayEndTabs" role="tablist"></ul>
                 <div class="tab-content border border-top-0 p-3" id="dayEndTabContent" style="max-height: 60vh; overflow-y:auto;"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Mobile: Sales report PDF for a chosen date range (the same summary the
+     Sales & Profit Analytics tab exports on wider screens). -->
+<div class="modal fade" id="mobileSalesPdfModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header" style="background:var(--dark-blue-deep);color:white;border-bottom:2px solid var(--crimson-bright);">
+                <h5 class="modal-title"><i class="fas fa-file-pdf me-1"></i>Sales Report PDF</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <p class="small text-muted mb-3">
+                    Revenue and gross profit by branch and department for the dates you choose &mdash;
+                    the same report the Sales &amp; Profit Analytics tab exports.
+                </p>
+                <div class="row g-2">
+                    <div class="col-6">
+                        <label class="small fw-bold" for="mobileSalesStart">Start Date</label>
+                        <input type="date" class="form-control form-control-sm" id="mobileSalesStart">
+                    </div>
+                    <div class="col-6">
+                        <label class="small fw-bold" for="mobileSalesEnd">End Date</label>
+                        <input type="date" class="form-control form-control-sm" id="mobileSalesEnd">
+                    </div>
+                </div>
+                <div class="d-flex gap-2 flex-wrap mt-3">
+                    <button type="button" class="btn btn-outline-secondary btn-sm" onclick="setMobileSalesRange('today')">Today</button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" onclick="setMobileSalesRange('week')">This Week</button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" onclick="setMobileSalesRange('month')">This Month</button>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" onclick="setMobileSalesRange('year')">This Year</button>
+                </div>
+                <div id="mobileSalesPdfError" class="alert alert-danger py-2 small mt-3 mb-0" style="display:none;"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary btn-sm" type="button" data-bs-dismiss="modal">Cancel</button>
+                <button class="btn btn-danger btn-sm" type="button" onclick="exportMobileSalesPdf()">
+                    <i class="fas fa-file-pdf me-1"></i>Export PDF
+                </button>
             </div>
         </div>
     </div>

@@ -3104,6 +3104,36 @@ BRANCH_BOOTSTRAP_SEED = (
     ('CPD', 'Central Dispatch', '', '', '', True, ''),
 )
 
+# The order branches are listed in everywhere: every dropdown (POS login, branch
+# switch, dispatch, reconciliation) and every report (Sales & Profit PDF). It is
+# defined ONCE here rather than relying on the `id` order, because ids follow the
+# order branches were created, not the order the shops should be read in. A code
+# that is not in this tuple sorts last, alphabetically, so a branch can never
+# silently drop out of a list.
+BRANCH_DISPLAY_ORDER = ('HRE', 'CHG', 'SHU', 'CPD')
+
+
+def branch_display_rank(code):
+    """Position of a branch code in BRANCH_DISPLAY_ORDER (unknown codes last)."""
+    code = str(code or '').strip().upper()
+    try:
+        return BRANCH_DISPLAY_ORDER.index(code)
+    except ValueError:
+        return len(BRANCH_DISPLAY_ORDER)
+
+
+def branch_order_sql(column='code'):
+    """SQL ORDER BY expression listing branches in BRANCH_DISPLAY_ORDER.
+
+    The codes are module constants (never user input), so inlining them in the
+    CASE is safe and keeps the SQL's order identical to the Python one.
+    """
+    whens = ' '.join(
+        f"WHEN '{code}' THEN {position}"
+        for position, code in enumerate(BRANCH_DISPLAY_ORDER)
+    )
+    return f"CASE UPPER(COALESCE({column}, '')) {whens} ELSE {len(BRANCH_DISPLAY_ORDER)} END"
+
 # Tables that carry branch_id. `products` is deliberately NOT in this list: the
 # catalogue is SHARED by every shop (same item, same barcode, same prices), and
 # the per-branch QUANTITY lands in product_stock when the POS wiring phase
@@ -16437,8 +16467,11 @@ def get_branches():
         with get_db() as (cursor, connection):
             cursor.execute(
                 "SELECT id, code, name, COALESCE(is_dispatch, FALSE) "
-                "FROM branches WHERE is_active = TRUE ORDER BY id")
+                "FROM branches WHERE is_active = TRUE")
             rows = cursor.fetchall()
+        # Harare, Chegutu, Shurugwi, Central Dispatch - the order every dropdown
+        # and report reads in (see BRANCH_DISPLAY_ORDER).
+        rows = sorted(rows, key=lambda r: (branch_display_rank(r[1]), str(r[2] or '')))
         return jsonify({
             'success': True,
             # needs_code tells the login form whether to ask for an access code
@@ -17099,11 +17132,11 @@ def dispatch_analytics():
             LIMIT 200
         """, p, fetch_all=True) or []
 
-        destinations = execute_query("""
+        destinations = execute_query(f"""
             SELECT id, name FROM branches
             WHERE is_active = TRUE AND id <> %s AND COALESCE(is_dispatch, FALSE) = FALSE
-            ORDER BY name
-        """, (dispatch_branch,), fetch_all=True) or []
+            ORDER BY {branch_order_sql('code')}, name
+            """, (dispatch_branch,), fetch_all=True) or []
 
         return jsonify({
             'success': True,
@@ -19279,19 +19312,26 @@ def pos_upload_stock_analyze():
             # The stock shown next to a candidate is THIS shop's figure. Using the
             # catalogue total here made Chegutu's units look like they were on the
             # Shurugwi shelf while the uploader was deciding what to do.
+            #
+            # archived_here says the item is hidden from THIS branch (it may be on
+            # sale at another shop). The apply step restores it when stock lands,
+            # and the page can say so instead of silently leaving the new units
+            # invisible.
             cursor.execute("""
                 SELECT p.id, p.name, COALESCE(p.category, ''), COALESCE(ps.stock, 0),
                        COALESCE(p.sell_price, 0), COALESCE(p.buy_price, 0),
-                       COALESCE(p.barcode, '')
+                       COALESCE(p.barcode, ''),
+                       EXISTS (SELECT 1 FROM product_branch_archives pba
+                               WHERE pba.product_id = p.id AND pba.branch_id = %s)
                 FROM products p
                 LEFT JOIN product_stock ps
                        ON ps.product_id = p.id AND ps.branch_id = %s
                       AND COALESCE(ps.department, %s) = %s
                 WHERE p.is_active = TRUE
-            """, (branch_id, DEFAULT_DEPARTMENT, current_department()))
+            """, (branch_id, branch_id, DEFAULT_DEPARTMENT, current_department()))
             catalogue = [{'id': r[0], 'name': r[1], 'category': r[2], 'stock': int(r[3] or 0),
                           'sell_price': float(r[4] or 0), 'buy_price': float(r[5] or 0),
-                          'barcode': r[6] or ''}
+                          'barcode': r[6] or '', 'archived_here': bool(r[7])}
                          for r in cursor.fetchall()]
             # Department resolution happens after this connection goes back to
             # the pool, so the map is read now, while the cursor is still open.
@@ -19445,7 +19485,8 @@ def pos_upload_stock_analyze():
                 ))
             else:
                 exact.append(dict(item, product_id=hit['id'], product_name=hit['name'],
-                                  current_stock=hit['stock']))
+                                  current_stock=hit['stock'],
+                                  archived_here=bool(hit.get('archived_here'))))
             continue
         scored = []
         for cand in catalogue:
@@ -19549,6 +19590,56 @@ def pos_upload_stock_apply():
 
     user_id = session.get('user_id') or session.get('userid') or 0
     to_merge, to_create, failed = [], [], []
+
+    # ONE read for the whole upload, instead of a database round trip per created
+    # row. A 5,000-row sheet of new products used to open a connection for every
+    # barcode and every name (each checkout probes the pooled connection first),
+    # which on the remote database turned a fast upload into a minutes-long one.
+    # The maps are read here; the per-row checks below become dictionary lookups.
+    # If the pre-read fails, the per-row queries still run, so correctness never
+    # depends on it.
+    catalogue_names = {}       # lower(name) -> (product_id, stored name)
+    catalogue_barcodes = {}    # barcode -> product name
+    catalogue_ready = False
+    try:
+        with get_db() as (ref_cursor, _ref_connection):
+            ref_cursor.execute(
+                "SELECT id, name, COALESCE(barcode, '') FROM products")
+            for pid, pname, pbarcode in ref_cursor.fetchall():
+                if pname:
+                    catalogue_names.setdefault(str(pname).strip().lower(), (pid, str(pname)))
+                code = str(pbarcode or '').strip()
+                if code:
+                    catalogue_barcodes.setdefault(code, str(pname or ''))
+        catalogue_ready = True
+    except Exception as ref_err:
+        print(f"Note: catalogue pre-read failed ({ref_err}); using per-row checks.")
+
+    # Where THIS branch files each product. A merge re-resolves its department
+    # against this map, exactly as the Check step did, so a stale or crafted page
+    # cannot post stock onto a shelf the branch does not use for that product
+    # (which would leave it visible in one list with its stock in the other).
+    held_departments = {}
+    try:
+        with get_db() as (dept_cursor, _dept_connection):
+            held_departments = _branch_product_departments(dept_cursor, branch_id)
+    except Exception as dept_err:
+        print(f"Note: could not read branch departments ({dept_err}); rows keep their own.")
+
+    # Products this branch has HIDDEN (archived here, possibly on sale elsewhere).
+    # Stock arriving for one of them puts it back on the branch's catalogue --
+    # the same rule the stock-count "adopt" path uses -- otherwise the uploaded
+    # units would sit in stock that no branch list can show.
+    archived_here = set()
+    try:
+        with get_db() as (arc_cursor, _arc_connection):
+            arc_cursor.execute(
+                "SELECT product_id FROM product_branch_archives WHERE branch_id = %s",
+                (branch_id,))
+            archived_here = {int(r[0]) for r in arc_cursor.fetchall()}
+    except Exception as arc_err:
+        print(f"Note: could not read branch archives ({arc_err}); none restored.")
+
     for d in decisions:
         name = str(d.get('name') or '').strip()
         # A conflicting row may be re-typed as a different name. Only a row the
@@ -19605,15 +19696,19 @@ def pos_upload_stock_apply():
             # chose "create without the barcode", honour it; otherwise the clash
             # is still a hard stop rather than a silent duplicate.
             if barcode and not drop_barcode:
-                try:
-                    with get_db() as (bc_cursor, _bc_connection):
-                        bc_cursor.execute("""SELECT name FROM products
-                                             WHERE barcode = %s AND COALESCE(barcode, '') <> ''""",
-                                          (barcode,))
-                        owner = bc_cursor.fetchone()
-                except Exception as bc_err:
-                    print(f"Note: barcode check could not run ({bc_err}); upload continues.")
-                    owner = None
+                if catalogue_ready:
+                    owner_name = catalogue_barcodes.get(barcode)
+                    owner = (owner_name,) if owner_name else None
+                else:
+                    try:
+                        with get_db() as (bc_cursor, _bc_connection):
+                            bc_cursor.execute("""SELECT name FROM products
+                                                 WHERE barcode = %s AND COALESCE(barcode, '') <> ''""",
+                                              (barcode,))
+                            owner = bc_cursor.fetchone()
+                    except Exception as bc_err:
+                        print(f"Note: barcode check could not run ({bc_err}); upload continues.")
+                        owner = None
                 if owner:
                     failed.append(f'{name}: barcode {barcode} is already on the system for a '
                                   f'differently named product, "{owner[0]}". Resolve it in the '
@@ -19625,20 +19720,26 @@ def pos_upload_stock_apply():
             # new name must not simply become an existing product: that would put
             # one item in the catalogue twice under two spellings. Send the
             # uploader back to the row to merge instead.
-            try:
-                with get_db() as (nm_cursor, _nm_connection):
-                    nm_cursor.execute("""SELECT id, name FROM products
-                                         WHERE LOWER(TRIM(name)) = LOWER(TRIM(%s))
-                                           AND is_active = TRUE LIMIT 1""", (name,))
-                    same = nm_cursor.fetchone()
-            except Exception as nm_err:
-                print(f"Note: name check could not run ({nm_err}); upload continues.")
-                same = None
+            if catalogue_ready:
+                same = catalogue_names.get(name.strip().lower())
+            else:
+                try:
+                    with get_db() as (nm_cursor, _nm_connection):
+                        nm_cursor.execute("""SELECT id, name FROM products
+                                             WHERE LOWER(TRIM(name)) = LOWER(TRIM(%s))
+                                               AND is_active = TRUE LIMIT 1""", (name,))
+                        same = nm_cursor.fetchone()
+                except Exception as nm_err:
+                    print(f"Note: name check could not run ({nm_err}); upload continues.")
+                    same = None
             if same:
                 failed.append(f'{name}: that name is already a product in the catalogue '
                               f'({same[1]}). Choose "Add to an existing product" for this row '
                               f'instead of creating a second one.')
                 continue
+            # Two rows in THIS file may name the same new product; they are
+            # collapsed after this loop (quantities add, cost averages), so the
+            # in-file pair is never rejected here.
             to_create.append((name, qty, buy, sell, row_cat,
                               row_unit, str(d.get('unit_details') or '').strip()[:100],
                               barcode, description, row_dept))
@@ -19646,11 +19747,21 @@ def pos_upload_stock_apply():
             if not d.get('product_id'):
                 failed.append(f'{name or "A row"}: no product was chosen for it.')
                 continue
+            try:
+                merge_pid = int(d['product_id'])
+            except (TypeError, ValueError):
+                failed.append(f'{name or "A row"}: the chosen product is not valid.')
+                continue
             # 'merge_category' means the uploader decided the PRODUCT's category
             # is the one that is wrong, so the merge corrects it as well.
             merge_cat = (str(d.get('category') or '').strip()
                          if action == 'merge_category' else '')
-            to_merge.append((int(d['product_id']), qty, buy, sell, name, merge_cat, row_dept))
+            # Re-resolved against where this branch files the item, exactly as the
+            # Check step did: a page whose department has moved on must not post
+            # stock onto the other shelf, which would leave the item listed under
+            # one department while its units sat in the other.
+            merge_dept = _bulk_stock_department_for(held_departments, merge_pid, row_dept)
+            to_merge.append((merge_pid, qty, buy, sell, name, merge_cat, merge_dept))
 
     # Two rows for the same NEW product in one file must not create it twice.
     # Nothing is written yet, so they are collapsed into one product here: the
@@ -19660,7 +19771,12 @@ def pos_upload_stock_apply():
     if to_create:
         collapsed, order = {}, []
         for name, qty, buy, sell, cat, unit, details, barcode, description, dept in to_create:
-            key = (name.strip().lower(), dept)
+            # Keyed by NAME only. Keying on (name, department) let one file create
+            # the same product twice when its two rows named different shelves -
+            # two catalogue entries with one name, which is exactly what the
+            # name check exists to prevent. The FIRST row's department wins, which
+            # is the same first-record-wins rule the merge path follows.
+            key = name.strip().lower()
             if key in collapsed:
                 prev = collapsed[key]
                 new_qty = prev[1] + qty
@@ -19774,10 +19890,21 @@ def pos_upload_stock_apply():
             category_overrides = {}
             dept_by_product = {}
             lot_rows, addition_rows = [], []
+            restored_archives = []
             total_qty, total_cost = 0, 0.0
             for pid, qty, buy, sell, _name, merge_cat, row_dept in to_merge:
                 if merge_cat:
                     category_overrides[pid] = merge_cat
+                # Stock arriving at this branch makes an item it had hidden part
+                # of its catalogue again. Done here, inside the same transaction,
+                # so the units can never land in stock that no list shows.
+                if pid in archived_here:
+                    cursor.execute(
+                        "DELETE FROM product_branch_archives "
+                        "WHERE product_id = %s AND branch_id = %s",
+                        (pid, branch_id))
+                    archived_here.discard(pid)
+                    restored_archives.append(_name or f'product #{pid}')
                 # One stock posting per product: the department the row was
                 # resolved to, so a Furniture line adds to the Furniture shelf.
                 dept_by_product.setdefault(pid, row_dept or default_department)
@@ -19939,16 +20066,21 @@ def pos_upload_stock_apply():
     log_activity('stock_upload',
                  f'Bulk stock upload {reference}: {updated} existing product(s) updated, '
                  f'{created} created, {total_qty} unit(s) into {branch_label} ({dept_summary})'
-                 + (' - CONFIRMED REPEAT of an earlier upload' if confirm_repeat else ''),
+                 + (' - CONFIRMED REPEAT of an earlier upload' if confirm_repeat else '')
+                 + (f' - {len(restored_archives)} product(s) restored to this branch'
+                    if restored_archives else ''),
                  'product', job_id,
                  {'reference': reference, 'job_id': job_id, 'products': len(product_ids),
                   'updated': updated, 'created': created, 'units': total_qty,
                   'cost': round(total_cost, 2), 'failed': failed, 'branch_id': branch_id,
                   'departments': sorted(set(dept_by_product.values())),
+                  'restored_archives': restored_archives,
                   'file_fingerprint': fingerprint, 'confirmed_repeat': confirm_repeat})
 
     message = (f'{updated} existing product(s) updated, {created} created - '
                f'{total_qty} unit(s) into {branch_label}, {dept_summary}.')
+    if restored_archives:
+        message += f' {len(restored_archives)} product(s) restored to this branch.'
     if failed:
         message += f' {len(failed)} row(s) skipped.'
     return jsonify({'success': True, 'job_id': job_id, 'reference': reference,
@@ -19956,6 +20088,7 @@ def pos_upload_stock_apply():
                     'total_quantity': total_qty, 'total_cost': round(total_cost, 2),
                     'branch_id': branch_id, 'branch_name': code_branch_name,
                     'departments': sorted(set(dept_by_product.values())),
+                    'restored_archives': restored_archives,
                     'failed': failed, 'message': message})
 
 
@@ -24271,6 +24404,17 @@ def get_branch_department_summary():
         print(f"Error building branch/department summary: {e}")
         return jsonify({'success': False, 'error': 'Could not build the summary'}), 500
 
+    # Branch listing order for the summary rows (and therefore the PDF): Harare,
+    # Chegutu, Shurugwi, Central Dispatch. One id -> rank map, so a branch that
+    # only appears through layby money is ordered like every other row.
+    try:
+        branch_codes = execute_query(
+            "SELECT id, code FROM branches", fetch_all=True) or []
+        branch_rank = {row[0]: branch_display_rank(row[1]) for row in branch_codes}
+    except Exception as e:
+        print(f"Note: could not read branch order: {e}")
+        branch_rank = {}
+
     # The money the shop actually received against laybys in this period, on the
     # same branch/department footing as the sales above. EVERY department, not
     # the shelf on screen: this endpoint is the whole-shop PDF and its sales
@@ -24312,8 +24456,11 @@ def get_branch_department_summary():
     summary = []
     total_revenue = 0.0
     total_cogs = 0.0
-    for _key, bucket in sorted(buckets.items(),
-                               key=lambda kv: (kv[1]['branch_name'] or '', kv[0][1])):
+    for _key, bucket in sorted(
+            buckets.items(),
+            key=lambda kv: (branch_rank.get(kv[0][0], len(BRANCH_DISPLAY_ORDER)),
+                            str(kv[1].get('branch_name') or ''),
+                            kv[0][1])):
         revenue = bucket['revenue']
         cogs = bucket['cogs']
         profit = revenue - cogs
