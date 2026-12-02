@@ -3031,8 +3031,8 @@ def initialize_database_tables():
             connection.commit()
             print("✅ Payroll archives table initialized!")
 
-            # Multi-branch POS bootstrap (Shurugwi + Chegutu). Additive and
-            # idempotent -- see ensure_branches_schema() below for the details.
+            # Multi-branch POS bootstrap (Shurugwi + Chegutu + Harare). Additive
+            # and idempotent -- see ensure_branches_schema() for the details.
             ensure_branches_schema(cursor, connection)
 
             # Layby (goods reserved, paid off in instalments). Additive too.
@@ -3050,22 +3050,27 @@ def initialize_database_tables():
         return False
 
 
-# ===================== MULTI-BRANCH POS (Shurugwi + Chegutu) =====================
-# Shurugwi and Chegutu run the SAME interface and the SAME functionality off ONE
-# codebase and ONE product catalogue; what differs is the DATA. Every POS record
-# therefore carries a branch_id, and every POS query is filtered by the branch
-# held in the SESSION -- never by anything the browser sends -- so one shop can
-# never read or write another shop's books.
+# ================= MULTI-BRANCH POS (Shurugwi + Chegutu + Harare) =================
+# Shurugwi, Chegutu and Harare run the SAME interface and the SAME functionality
+# off ONE codebase and ONE product catalogue; what differs is the DATA. Every POS
+# record therefore carries a branch_id, and every POS query is filtered by the
+# branch held in the SESSION -- never by anything the browser sends -- so one shop
+# can never read or write another shop's books.
 
 # Per-branch access codes. THESE ARE CREDENTIALS, NOT LABELS: whoever knows a
 # branch's code can open that branch's till. Set BRANCH_SHURUGWI_CODE /
-# BRANCH_CHEGUTU_CODE in the Render environment and ROTATE the defaults below
-# before Chegutu goes live -- an env value that differs from the shipped default
-# is a deliberate rotation and wins on the next boot (see ensure_branches_schema).
+# BRANCH_CHEGUTU_CODE / BRANCH_HARARE_CODE in the Render environment and ROTATE
+# the defaults below before a shop goes live -- an env value that differs from the
+# shipped default is a deliberate rotation and wins on the next boot (see
+# ensure_branches_schema). The `code` column is a short NON-SECRET label (it is
+# returned by /api/branches before sign-in, and shown in the POS header), so a
+# branch's `code` must never be set to its access code.
 SHIPPED_BRANCH_SHURUGWI_CODE = 'shurugwi01'
 SHIPPED_BRANCH_CHEGUTU_CODE = 'chegutu01'
+SHIPPED_BRANCH_HARARE_CODE = '2425'
 BRANCH_SHURUGWI_CODE = os.environ.get('BRANCH_SHURUGWI_CODE', SHIPPED_BRANCH_SHURUGWI_CODE)
 BRANCH_CHEGUTU_CODE = os.environ.get('BRANCH_CHEGUTU_CODE', SHIPPED_BRANCH_CHEGUTU_CODE)
+BRANCH_HARARE_CODE = os.environ.get('BRANCH_HARARE_CODE', SHIPPED_BRANCH_HARARE_CODE)
 
 # "All Branches" in the POS branch dropdown is a READ-ONLY consolidated view:
 # no sales, no stock edits, no wipes, ever. It carries its own code so it stays
@@ -3088,18 +3093,19 @@ BRANCH_FIRST_CODE = 'SHU'
 # analytics only, no till, no layby, no sales reports -- and it is the ONE
 # branch that is NOT gated by an access code: it sells nothing and holds no
 # customer money, so a code would only be a shared password nobody could rotate
-# meaningfully. See branch_needs_access_code().
+# meaningfully. See branch_requires_code().
 BRANCH_DISPATCH_CODE = 'CPD'
 
 BRANCH_BOOTSTRAP_SEED = (
     # (code, name, address, phone, access_code, is_dispatch, shipped_default)
     ('SHU', 'Shurugwi', '', '', BRANCH_SHURUGWI_CODE, False, SHIPPED_BRANCH_SHURUGWI_CODE),
     ('CHG', 'Chegutu', '', '', BRANCH_CHEGUTU_CODE, False, SHIPPED_BRANCH_CHEGUTU_CODE),
+    ('HRE', 'Harare', '', '', BRANCH_HARARE_CODE, False, SHIPPED_BRANCH_HARARE_CODE),
     ('CPD', 'Central Dispatch', '', '', '', True, ''),
 )
 
 # Tables that carry branch_id. `products` is deliberately NOT in this list: the
-# catalogue is SHARED by both shops (same item, same barcode, same prices), and
+# catalogue is SHARED by every shop (same item, same barcode, same prices), and
 # the per-branch QUANTITY lands in product_stock when the POS wiring phase
 # replaces products.stock. Until then every product row's stock is Shurugwi's.
 BRANCH_SCOPED_TABLES = (
@@ -3130,7 +3136,7 @@ def ensure_branches_schema(cursor, connection):
     Runs at the end of initialize_database_tables(), after every table it touches
     already exists, and is safe to run on every boot:
 
-      * `branches` is created and the two shops are seeded by code,
+      * `branches` is created and every shop is seeded by code,
       * a NULLABLE branch_id is added to each POS record table,
       * every pre-existing row is backfilled to Shurugwi (history stays intact),
       * branch_id is indexed so the branch-filtered queries stay fast.
@@ -3204,7 +3210,7 @@ def ensure_branches_schema(cursor, connection):
 
         # ---- Per-branch stock -------------------------------------------------
         # products stays the SHARED catalogue (same item, same barcode, same
-        # prices in both shops); the QUANTITY lives here per branch.
+        # prices in every shop); the QUANTITY lives here per branch.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS product_stock (
                 product_id INTEGER NOT NULL,
@@ -22189,6 +22195,7 @@ def branch_health():
     shipped = {
         'BRANCH_SHURUGWI_CODE': SHIPPED_BRANCH_SHURUGWI_CODE,
         'BRANCH_CHEGUTU_CODE': SHIPPED_BRANCH_CHEGUTU_CODE,
+        'BRANCH_HARARE_CODE': SHIPPED_BRANCH_HARARE_CODE,
         'POS_ALL_BRANCHES_CODE': 'conlink01owner01',
     }
 
@@ -22213,8 +22220,15 @@ def branch_health():
             stock_rows = cursor.fetchone()[0]
 
         problems = []
-        if len(branch_rows) < 2:
-            problems.append('Fewer than 2 branches exist - Shurugwi and Chegutu were not both seeded.')
+        # Every branch the code seeds must actually exist in the table: a code
+        # that was added to BRANCH_BOOTSTRAP_SEED but never made it into the
+        # database would leave that shop missing from the POS login dropdown.
+        seeded_codes = {seed[0] for seed in BRANCH_BOOTSTRAP_SEED}
+        present_codes = {row[1] for row in branch_rows}
+        missing_codes = sorted(seeded_codes - present_codes)
+        if missing_codes:
+            problems.append('Branch row(s) missing for seeded code(s): '
+                            + ', '.join(missing_codes) + '.')
         for table, count in unstamped.items():
             if isinstance(count, int) and count > 0:
                 problems.append(f'{count} row(s) in "{table}" have no branch; they will be invisible in a branch view.')
@@ -22227,8 +22241,9 @@ def branch_health():
             'env_check': {
                 'BRANCH_SHURUGWI_CODE_still_shipped_default': BRANCH_SHURUGWI_CODE == shipped['BRANCH_SHURUGWI_CODE'],
                 'BRANCH_CHEGUTU_CODE_still_shipped_default': BRANCH_CHEGUTU_CODE == shipped['BRANCH_CHEGUTU_CODE'],
+                'BRANCH_HARARE_CODE_still_shipped_default': BRANCH_HARARE_CODE == shipped['BRANCH_HARARE_CODE'],
                 'POS_ALL_BRANCHES_CODE_still_shipped_default': POS_ALL_BRANCHES_CODE == shipped['POS_ALL_BRANCHES_CODE'],
-                'note': 'All three should read false. Any true means that environment variable did not take effect and the shipped default is still in use.'
+                'note': 'All four should read false. Any true means that environment variable did not take effect and the shipped default is still in use.'
             },
             'unstamped_rows': unstamped,
             'products': {'active': active_products, 'with_stock_row': products_with_stock, 'stock_rows': stock_rows},
