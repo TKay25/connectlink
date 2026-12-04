@@ -5119,10 +5119,6 @@ def webhook():
             #global PHONE_NUMBER_ID
 
             try:
-                # Navigate the JSON structure to get the display_phone_number
-                display_phone_number = data["entry"][0]["changes"][0]["value"]["metadata"]["display_phone_number"]
-
-
                 def send_whatsapp_button_image_message(recipient, text, image_url, buttons, footer_text=None):
                     # Check if human mode is enabled for this recipient
                     try:
