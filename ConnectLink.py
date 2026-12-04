@@ -104,6 +104,12 @@ def handle_unexpected_exception(error):
     code = 500
     detail = f'{type(error).__name__}: {error}'
     print(f"Unhandled error on {request.method} {request.path}: {detail}")
+    app.logger.error(
+        "Unhandled error on %s %s",
+        request.method,
+        request.path,
+        exc_info=(type(error), error, error.__traceback__),
+    )
     if _wants_json():
         return jsonify({'success': False, 'error': detail}), code
     return (f'<h1>Internal Server Error</h1><pre>{detail}</pre>', code,
@@ -5088,6 +5094,12 @@ def capture_system_update_cursor():
 
 @app.route("/webhook", methods=["GET", "POST"])
 def webhook():
+    if request.method == "POST":
+        print(
+            "WhatsApp webhook POST received "
+            f"(content_type={request.content_type}, content_length={request.content_length})",
+            flush=True,
+        )
 
     with get_db() as (cursor, connection):
 
