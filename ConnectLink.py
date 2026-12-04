@@ -5160,6 +5160,12 @@ def webhook():
 
                     response = requests.post(WHATSAPP_API_URL, headers=headers, json=payload)
                     print("📡 Button image message response:", response.status_code)
+                    if not response.ok:
+                        app.logger.error(
+                            "WhatsApp API rejected button-image message: HTTP %s; response=%s",
+                            response.status_code,
+                            response.text[:2000],
+                        )
                     
                     # Save to whatsapp_messages for chat portal visibility
                     if response.status_code == 200:
@@ -5193,8 +5199,8 @@ def webhook():
                         if row and row[0]:
                             print(f"🚫 Human mode ON for {to} — skipping chatbot auto-reply")
                             return
-                    except Exception as e:
-                        print(f"⚠️ Human mode check error: {e}")
+                    except Exception:
+                        app.logger.exception("Human-mode check failed before sending WhatsApp text")
 
                     print("send mess initialised")
 
@@ -5251,6 +5257,12 @@ def webhook():
                         response = requests.post(WHATSAPP_API_URL, headers=headers, json=data)
                         print("📡 WhatsApp API Response Status:", response.status_code)
                         print("📡 WhatsApp API Response Text:", response.text)
+                        if not response.ok:
+                            app.logger.error(
+                                "WhatsApp API rejected text message: HTTP %s; response=%s",
+                                response.status_code,
+                                response.text[:2000],
+                            )
 
                         response.raise_for_status()  # will throw if not 2xx
                         resp_json = response.json()
@@ -5275,7 +5287,7 @@ def webhook():
                         return resp_json
                     
                     except requests.exceptions.RequestException as e:
-                        print("❌ WhatsApp API Error:", e)
+                        app.logger.exception("WhatsApp text message send failed")
                         # Save failed message to whatsapp_messages too
                         try:
                             with get_db() as (save_cursor, save_conn):
@@ -5305,8 +5317,8 @@ def webhook():
                         if row and row[0]:
                             print(f"🚫 Human mode ON for {recipient} — skipping chatbot auto-reply (button message)")
                             return None
-                    except Exception as e:
-                        print(f"⚠️ Human mode check error in button_message: {e}")
+                    except Exception:
+                        app.logger.exception("Human-mode check failed before sending WhatsApp button")
                     
                     try:
                         headers = {
@@ -5342,7 +5354,11 @@ def webhook():
                         print("📡 WhatsApp API Response Status:", response.status_code)
                         
                         if response.status_code != 200:
-                            print("❌ Error response:", response.json())
+                            app.logger.error(
+                                "WhatsApp API rejected button message: HTTP %s; response=%s",
+                                response.status_code,
+                                response.text[:2000],
+                            )
                         else:
                             # Save to whatsapp_messages for chat portal visibility
                             try:
@@ -5361,7 +5377,7 @@ def webhook():
                         return response
                         
                     except Exception as e:
-                        print(f"❌ Error sending WhatsApp button message: {str(e)}")
+                        app.logger.exception("Failed to send WhatsApp button message")
                         # Save failed attempt
                         try:
                             with get_db() as (save_cursor, save_conn):
@@ -5372,7 +5388,7 @@ def webhook():
                                 """, (recipient, 'ConnectLink Bot', f"{text[:300]} [FAILED: {str(e)[:100]}]"))
                                 save_conn.commit()
                         except Exception:
-                            pass
+                            app.logger.exception("Failed to record WhatsApp button send failure")
                         return None
                     
                 def send_whatsapp_list_message(recipient, text, header_text, sections, footer_text=None):
@@ -5389,8 +5405,8 @@ def webhook():
                         if row and row[0]:
                             print(f"🚫 Human mode ON for {recipient} — skipping chatbot auto-reply (list message)")
                             return None
-                    except Exception as e:
-                        print(f"⚠️ Human mode check error in list_message: {e}")
+                    except Exception:
+                        app.logger.exception("Human-mode check failed before sending WhatsApp list")
                     
                     try:
                         headers = {
@@ -5429,6 +5445,12 @@ def webhook():
                         print("📩 Message body:", text)
                         print("📌 Footer:", footer_text)
                         print("📡 WhatsApp API Response Status:", response.status_code)
+                        if not response.ok:
+                            app.logger.error(
+                                "WhatsApp API rejected list message: HTTP %s; response=%s",
+                                response.status_code,
+                                response.text[:2000],
+                            )
                         
                         if response.status_code == 200:
                             # Save to whatsapp_messages for chat portal visibility
@@ -5448,7 +5470,7 @@ def webhook():
                         return response
                         
                     except Exception as e:
-                        print(f"❌ Error sending WhatsApp list message: {str(e)}")
+                        app.logger.exception("Failed to send WhatsApp list message")
                         # Save failed attempt
                         try:
                             with get_db() as (save_cursor, save_conn):
@@ -5459,7 +5481,7 @@ def webhook():
                                 """, (recipient, 'ConnectLink Bot', f"{text[:300]} [FAILED: {str(e)[:100]}]"))
                                 save_conn.commit()
                         except Exception:
-                            pass
+                            app.logger.exception("Failed to record WhatsApp list send failure")
                         return None
 
 
@@ -5836,8 +5858,8 @@ def webhook():
                                                 try:
                                                     perms = get_user_permissions('projects', id_user)
                                                     has_hr_access = perms.get('is_super_admin', False) or perms.get('can_manage_hr', False) or perms.get('hr_access', False)
-                                                except:
-                                                    pass
+                                                except Exception:
+                                                    app.logger.exception("Failed to check WhatsApp sender HR permissions")
 
                                                 try:
                                                 
@@ -10709,8 +10731,8 @@ def webhook():
 
 
 
-                                                except Exception as e:
-                                                    print(e)
+                                                except Exception:
+                                                    app.logger.exception("Failed while processing WhatsApp message")
 
 
                                                 return jsonify({"status": "received"}), 200
@@ -15123,15 +15145,15 @@ def webhook():
 
                                             return jsonify({"status": "received"}), 200
                                             
-                                        except Exception as e:
-                                            print(e)
+                                        except Exception:
+                                            app.logger.exception("Failed while handling WhatsApp webhook payload")
                                             return jsonify({"error": "internal error"}), 200
 
                                             
 
 
-            except Exception as e:
-                print(e)
+            except Exception:
+                app.logger.exception("Failed while processing WhatsApp webhook request")
                 return jsonify({"error": "internal error"}), 200
             
     return jsonify({"error": "internal error"}), 200
