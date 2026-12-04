@@ -25668,7 +25668,7 @@ def get_direct_answer(question):
             return f"I can answer questions about:\n• Total contract value\n• Total deposits\n• Number of projects and clients\n• Payment methods\n• Recent projects\n\nTry asking: 'What is my total contract value?' or 'How many projects do I have?'"
         
 
-ACCESS_TOKEN = "EAAMk5Wj6ZBLABTJBt8mlNrBZCZBGogV633nvVtNv3qCH8lP4rZCZBmhyJO8tJcENFTFy292PX2bF9QTCRg1x7wSRzZCSNiGYi1BOEomNMoRgcfr3uoxxsuu1vcfu9ZBfJRrpBKHC6oH6M16CMvaIerQEJygEPZBHuTBdBUC4pGWZADbeCz3yJ5Efkj2RHVZBLGEa5j4AZDZD"
+ACCESS_TOKEN = "EAAMk5Wj6ZBLABTNdbGcnzgX7al1ZBqDXwm0NQPDZC0EynZAsia3p3b1l6iANO52LKO0qtg3SOAbRvGnE3yqQ7wLujxhmViDRZCu33Jy47vBBuA8WZAkk162tjlXyZAWoAQj1GahsAV1xtimGZAMJ6fPZAC61LAjiHqH4neBeABrObPLHwLzzo80fymmYuBDZBpRqnp6YbgTjOU0T9FUxor"
 PHONE_NUMBER_ID = "977519838770637"
 VERIFY_TOKEN = "2012753506232550"
 WHATSAPP_API_VERSION = "v22.0"
