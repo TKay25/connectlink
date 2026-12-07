@@ -15,7 +15,7 @@
     "output": "",
     "side_effects": ""
   },
-  "notes": "Last sync: 2026-12-04T07:42:56.891Z. Modules: 153. Orphaned: 240.",
+  "notes": "Last sync: 2026-12-07T07:06:51.960Z. Modules: 153. Orphaned: 240.",
   "why": {},
   "dont_touch": [],
   "known_risks": [
@@ -31,6 +31,6 @@
   ],
   "generated_from_commit": "",
   "file_hash": "",
-  "generated_at": "2026-12-04T07:42:56.891Z",
+  "generated_at": "2026-12-07T07:06:51.960Z",
   "stale": false
 }

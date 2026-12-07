@@ -4018,20 +4018,29 @@ window.loadWhatsAppChats = window.loadWhatsAppChats || function() {
         if (countEl) countEl.textContent = chats.length + ' conversations';
         window.whatsappRecipients = chats;
         var html = '<div style="display:flex;flex-direction:column;gap:2px;">';
-        chats.forEach(function(chat){
+        chats.forEach(function(chat, index){
             var isNew = chat.status === 'pending' ? 'background:#dcf8c6;' : '';
             var statusColor = chat.status === 'pending' ? '#25D366' : chat.status === 'completed' ? '#666' : '#ff9800';
-            var name = (chat.name || '?')[0].toUpperCase();
-            html += '<div class="clickable-row" onclick="openChat(\''+chat.whatsapp+'\',\''+(chat.name||'').replace(/'/g,"\\'")+'\')" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;'+isNew+'border:1px solid var(--border-color);font-size:0.7rem;cursor:pointer;">';
-            html += '<div style="width:32px;height:32px;border-radius:50%;background:#25D366;display:flex;align-items:center;justify-content:center;flex-shrink:0;color:white;font-weight:700;">'+name+'</div>';
-            html += '<div style="flex:1;min-width:0;"><div style="font-weight:600;font-size:0.7rem;">'+(chat.name||'Unknown')+'</div>';
-            html += '<div style="font-size:0.65rem;"><a href="https://wa.me/'+chat.whatsapp+'" target="_blank" style="color:#0d6efd;text-decoration:underline;" onclick="event.stopPropagation();">+'+chat.whatsapp+'</a></div>';
-            html += '<div style="font-size:0.65rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+(chat.last_message||'No messages')+'</div></div>';
-            html += '<div style="text-align:right;flex-shrink:0;"><div style="font-size:0.65rem;color:var(--text-muted);">'+(chat.last_time||'')+'</div>';
+            var phone = String(chat.whatsapp || '').replace(/\D/g, '');
+            var chatName = chat.name || 'Unknown';
+            var name = String(chatName)[0].toUpperCase();
+            html += '<div class="clickable-row" data-chat-index="'+index+'" style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;'+isNew+'border:1px solid var(--border-color);font-size:0.7rem;cursor:pointer;">';
+            html += '<div style="width:32px;height:32px;border-radius:50%;background:#25D366;display:flex;align-items:center;justify-content:center;flex-shrink:0;color:white;font-weight:700;">'+escapeHtml(name)+'</div>';
+            html += '<div style="flex:1;min-width:0;"><div style="font-weight:600;font-size:0.7rem;">'+escapeHtml(chatName)+'</div>';
+            html += '<div style="font-size:0.65rem;"><a href="https://wa.me/'+phone+'" target="_blank" rel="noopener noreferrer" style="color:#0d6efd;text-decoration:underline;">+'+escapeHtml(chat.whatsapp || '')+'</a></div>';
+            html += '<div style="font-size:0.65rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+escapeHtml(chat.last_message||'No messages')+'</div></div>';
+            html += '<div style="text-align:right;flex-shrink:0;"><div style="font-size:0.65rem;color:var(--text-muted);">'+escapeHtml(chat.last_time||'')+'</div>';
             html += '<div style="font-size:0.65rem;color:'+statusColor+';font-weight:600;">'+(chat.message_count||0)+' msgs</div></div></div>';
         });
         html += '</div>';
         c.innerHTML = html;
+        c.querySelectorAll('.clickable-row').forEach(function(row){
+            row.addEventListener('click', function(e){
+                if (e.target.closest('a')) return;
+                var chat = chats[Number(row.dataset.chatIndex)];
+                if (chat) openChat(chat.whatsapp, chat.name);
+            });
+        });
     }).catch(function(err){
         console.error('WhatsApp chats error:', err);
         c.innerHTML = '<div class="empty-state"><div class="empty-icon"><i class="bi bi-wifi-off"></i></div><div class="empty-title">Connection Error</div></div>';
@@ -40593,30 +40602,38 @@ function loadWhatsAppChats() {
             whatsappRecipients = chats;
             
             let html = '<div style="display:flex;flex-direction:column;gap:2px;">';
-            chats.forEach(chat => {
+            chats.forEach((chat, index) => {
                 const isNew = chat.status === 'pending' ? 'background:#dcf8c6;' : '';
                 const statusColor = chat.status === 'pending' ? '#25D366' : chat.status === 'completed' ? '#666' : '#ff9800';
+                const phone = String(chat.whatsapp || '').replace(/\D/g, '');
                 html += `
-                    <div class="clickable-row" onclick="openChat('${chat.whatsapp}','${escapeHtml(chat.name)}')"
+                    <div class="clickable-row" data-chat-index="${index}"
                          style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;${isNew}border:1px solid var(--border-color);font-size:0.7rem;cursor:pointer;transition:all 0.15s;">
                         <div style="width:32px;height:32px;border-radius:50%;background:#25D366;display:flex;align-items:center;justify-content:center;flex-shrink:0;color:white;font-size:0.7rem;font-weight:700;">
-                            ${(chat.name || '?')[0].toUpperCase()}
+                            ${escapeHtml(String((chat.name || '?')[0]).toUpperCase())}
                         </div>
                         <div style="flex:1;min-width:0;">
                             <div style="font-weight:600;color:var(--text-primary);font-size:0.7rem;">${escapeHtml(chat.name)}</div>
-                            <div style="font-size:0.7rem;"><a href="https://wa.me/${chat.whatsapp}" target="_blank" style="color:#0d6efd;text-decoration:underline;" onclick="event.stopPropagation();">+${chat.whatsapp}</a></div>
+                            <div style="font-size:0.7rem;"><a href="https://wa.me/${phone}" target="_blank" rel="noopener noreferrer" style="color:#0d6efd;text-decoration:underline;">+${escapeHtml(chat.whatsapp || '')}</a></div>
                             <div style="font-size:0.7rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                                 ${escapeHtml(chat.last_message || 'No messages')}
                             </div>
                         </div>
                         <div style="text-align:right;flex-shrink:0;">
-                            <div style="font-size:0.7rem;color:var(--text-muted);">${chat.last_time}</div>
+                            <div style="font-size:0.7rem;color:var(--text-muted);">${escapeHtml(chat.last_time || '')}</div>
                             <div style="font-size:0.7rem;color:${statusColor};font-weight:600;">${chat.message_count} msgs</div>
                         </div>
                     </div>`;
             });
             html += '</div>';
             container.innerHTML = html;
+            container.querySelectorAll('.clickable-row').forEach(row => {
+                row.addEventListener('click', event => {
+                    if (event.target.closest('a')) return;
+                    const chat = chats[Number(row.dataset.chatIndex)];
+                    if (chat) openChat(chat.whatsapp, chat.name);
+                });
+            });
         })
         .catch(err => {
             console.error('WhatsApp chats error:', err);
@@ -43300,7 +43317,7 @@ function openQvDetails(category) {
                     }
                     html += '<td style="padding:5px 8px;max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + escAttr(r.message || '') + '">' + escHtml((r.message || '—').substring(0,150)) + '</td>';
                     html += '<td style="padding:5px 8px;white-space:nowrap;">' + escHtml(r.timestamp || '') + '</td>';
-                    html += '<td style="padding:5px 8px;"><button class="btn btn-sm btn-outline-primary" style="font-size:0.6rem;padding:2px 8px;" onclick="openChatFor(\'' + escAttr(waId) + '\',\'' + escAttr(r.username || '') + '\')"><i class="bi bi-chat"></i> Chat</button></td>';
+                    html += '<td style="padding:5px 8px;"><button class="btn btn-sm btn-outline-primary qvd-chat-open" data-chat-index="' + i + '" style="font-size:0.6rem;padding:2px 8px;"><i class="bi bi-chat"></i> Chat</button></td>';
                 }
                 else if (category === 'system_errors') {
                     html += '<td style="padding:5px 8px;"><span class="badge bg-danger" style="font-size:0.6rem;">' + escHtml(r.action_type || 'Error') + '</span></td>';
@@ -43314,6 +43331,13 @@ function openQvDetails(category) {
             html += '</tbody></table></div>';
             document.getElementById('qvdContent').innerHTML = html;
             document.getElementById('qvdContent').style.display = 'block';
+            var chatButtons = document.getElementById('qvdContent').querySelectorAll('.qvd-chat-open');
+            for (var bi = 0; bi < chatButtons.length; bi++) {
+                chatButtons[bi].addEventListener('click', function() {
+                    var chatRecord = records[Number(this.getAttribute('data-chat-index'))];
+                    if (chatRecord) openChatFor(chatRecord.wa_id, chatRecord.username);
+                });
+            }
         })
         .catch(function(err) {
             document.getElementById('qvdLoading').style.display = 'none';
