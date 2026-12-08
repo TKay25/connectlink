@@ -3857,7 +3857,7 @@ window.loadQuotations = window.loadQuotations || function() {
     c.innerHTML = '<p class="text-muted text-center" style="padding:40px;">Loading quotations...</p>';
     fetch('/api/get-quotations?summary=1&limit=' + (window.QUOTATION_TABLE_LIMIT || 500)).then(function(r){return r.json()}).then(function(result){
         if(result.success && result.data && result.data.length>0){
-            var h='<div style="margin-bottom:10px;"><input type="text" id="quotationsSearch" class="form-control form-control-sm" placeholder="🔍 Search quotations..." style="max-width:250px;font-size:0.7rem;padding:3px 6px;"></div><div style="overflow-x:auto;overflow-y:auto;max-height:500px;border:1px solid #dee2e6;border-radius:6px;background:white;"><table style="width:100%;font-size:0.7rem;margin-bottom:0;border-collapse:collapse;"><thead style="position:sticky;top:0;background:#0A1A3A;z-index:10;"><tr style="color:white;"><th style="padding:5px 4px;text-align:center;width:45px;border:1px solid #1E2A56;">ID</th><th style="padding:5px 4px;text-align:left;width:180px;border:1px solid #1E2A56;">Client Name</th><th style="padding:5px 4px;text-align:left;width:80px;border:1px solid #1E2A56;">Category</th><th style="padding:5px 4px;text-align:center;width:65px;border:1px solid #1E2A56;">Size</th><th style="padding:5px 4px;text-align:center;width:60px;border:1px solid #1E2A56;">Markup</th><th style="padding:5px 4px;text-align:right;width:100px;border:1px solid #1E2A56;">Total Cost</th><th style="padding:5px 4px;text-align:center;width:75px;border:1px solid #1E2A56;">Date</th><th style="padding:5px 4px;text-align:center;width:45px;border:1px solid #1E2A56;">Items</th><th style="padding:5px 4px;text-align:center;width:45px;border:1px solid #1E2A56;">Tasks</th><th style="padding:5px 4px;text-align:center;width:45px;border:1px solid #1E2A56;">Notes</th><th style="padding:5px 4px;text-align:center;width:140px;border:1px solid #1E2A56;">Actions</th></tr></thead><tbody>';
+            var h='<div style="margin-bottom:10px;"><input type="search" id="quotationsSearch" name="quotation-search-q" class="form-control form-control-sm" placeholder="🔍 Search quotations..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" readonly style="max-width:250px;font-size:0.7rem;padding:3px 6px;"></div><div style="overflow-x:auto;overflow-y:auto;max-height:500px;border:1px solid #dee2e6;border-radius:6px;background:white;"><table style="width:100%;font-size:0.7rem;margin-bottom:0;border-collapse:collapse;"><thead style="position:sticky;top:0;background:#0A1A3A;z-index:10;"><tr style="color:white;"><th style="padding:5px 4px;text-align:center;width:45px;border:1px solid #1E2A56;">ID</th><th style="padding:5px 4px;text-align:left;width:180px;border:1px solid #1E2A56;">Client Name</th><th style="padding:5px 4px;text-align:left;width:80px;border:1px solid #1E2A56;">Category</th><th style="padding:5px 4px;text-align:center;width:65px;border:1px solid #1E2A56;">Size</th><th style="padding:5px 4px;text-align:center;width:60px;border:1px solid #1E2A56;">Markup</th><th style="padding:5px 4px;text-align:right;width:100px;border:1px solid #1E2A56;">Total Cost</th><th style="padding:5px 4px;text-align:center;width:75px;border:1px solid #1E2A56;">Date</th><th style="padding:5px 4px;text-align:center;width:45px;border:1px solid #1E2A56;">Items</th><th style="padding:5px 4px;text-align:center;width:45px;border:1px solid #1E2A56;">Tasks</th><th style="padding:5px 4px;text-align:center;width:45px;border:1px solid #1E2A56;">Notes</th><th style="padding:5px 4px;text-align:center;width:140px;border:1px solid #1E2A56;">Actions</th></tr></thead><tbody>';
             var sorted = result.data.slice().sort(function(a,b){return b.id-a.id});
             sorted.forEach(function(q){
                 var itemCount = (q.itemCount != null) ? q.itemCount : (q.items||[]).length;
@@ -3875,7 +3875,13 @@ window.loadQuotations = window.loadQuotations || function() {
             c.innerHTML = h;
             setTimeout(function(){
                 var si = document.getElementById('quotationsSearch');
-                if(si) si.onkeyup = function(){var t=this.value.toLowerCase();document.querySelectorAll("#quotationsContainer tbody tr").forEach(function(r){r.style.display=r.textContent.toLowerCase().includes(t)?"":"none"});};
+                if(si) {
+                    // The box ships read-only so password managers cannot drop the
+                    // signed-in email into it; unlock it as soon as it is reached.
+                    si.onfocus = function(){ this.removeAttribute('readonly'); };
+                    si.onkeyup = function(){var t=this.value.toLowerCase();document.querySelectorAll("#quotationsContainer tbody tr").forEach(function(r){r.style.display=r.textContent.toLowerCase().includes(t)?"":"none"});};
+                    if(si.value && si.value.indexOf('@') !== -1) si.value = '';
+                }
                 // Bind delete buttons
                 document.querySelectorAll('.delete-quotation-early-btn').forEach(function(btn){
                     btn.onclick = function(){
@@ -37753,6 +37759,34 @@ function renderGanttItemsList() {
         var input = document.getElementById('quotationsSearch');
         if (!input) return;
         var timer = null;
+
+        // Password managers keep dropping the signed-in email into search boxes.
+        // The markup already ships this one read-only with autofill disabled; as
+        // a second line of defence, any value written without the operator
+        // touching the box is reverted to the term the table was drawn with, so
+        // the email can never be shown or searched for.
+        var renderedTerm = input.value || '';
+        var operatorTyped = false;
+        var dropInjectedValue = function (force) {
+            if (operatorTyped) return;
+            if (!force && document.activeElement === input) return;
+            if ((input.value || '') === renderedTerm) return;
+            input.value = renderedTerm;
+        };
+        input.addEventListener('focus', function () {
+            input.removeAttribute('readonly');
+            dropInjectedValue(true);       // an auto-filled value is not a search
+        });
+        input.addEventListener('keydown', function () {
+            operatorTyped = true;          // from here on the value is the operator's
+        }, { once: true });
+        // Autofill can land after load, on a box that was never focused.
+        [0, 250, 1000, 2500].forEach(function (ms) {
+            setTimeout(function () {
+                if (document.activeElement !== input) dropInjectedValue();
+            }, ms);
+        });
+
         var run = function () {
             var term = input.value.trim();
             window.__quotationSearchTerm = term;
@@ -37763,6 +37797,11 @@ function renderGanttItemsList() {
             window.loadQuotations();
         };
         input.oninput = function () {
+            if (document.activeElement !== input) {     // browser-written, not typed
+                dropInjectedValue();
+                return;
+            }
+            operatorTyped = true;
             if (timer) clearTimeout(timer);
             timer = setTimeout(run, 350);      // typing does not refetch per keystroke
         };
@@ -37834,8 +37873,11 @@ function displayQuotations(quotations, meta) {
     if (!quotations || quotations.length === 0) {
         container.innerHTML = `
             <div style="margin-bottom: 10px;">
-                <input type="text" id="quotationsSearch" class="form-control form-control-sm"
+                <input type="search" id="quotationsSearch" name="quotation-search-q" class="form-control form-control-sm"
                        value="${escapeHtml(searchTerm)}" placeholder="🔍 Search quotations..."
+                       autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+                       data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"
+                       readonly onfocus="this.removeAttribute('readonly')"
                        style="max-width: 250px; font-size:0.7rem; padding: 3px 6px;">
             </div>
             <p class="text-muted text-center" style="padding: 6px;">
@@ -37850,8 +37892,11 @@ function displayQuotations(quotations, meta) {
 
     let html = `
         <div style="margin-bottom: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-            <input type="text" id="quotationsSearch" class="form-control form-control-sm"
+            <input type="search" id="quotationsSearch" name="quotation-search-q" class="form-control form-control-sm"
                    value="${escapeHtml(searchTerm)}" placeholder="🔍 Search quotations..."
+                   autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+                   data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"
+                   readonly onfocus="this.removeAttribute('readonly')"
                    style="max-width: 250px; font-size:0.7rem; padding: 3px 6px;">
             <span class="text-muted" style="font-size:0.68rem;">${escapeHtml(quotationTableScopeText(meta, searchTerm))}</span>
         </div>
