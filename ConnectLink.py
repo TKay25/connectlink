@@ -35222,11 +35222,7 @@ def delete_project():
     try:
         data = request.get_json()
         project_id = data.get('project_id')
-        admin_passcode = data.get('admin_passcode')
-        
-        if admin_passcode != "conlink01admin01":
-            return jsonify({'status': 'error', 'message': 'Invalid admin passcode'})
-        
+
         user_name = session.get('user_name', 'Unknown')
         userid = session.get('userid', 0)
         
@@ -38583,19 +38579,30 @@ def update_project_completion_status():
     """
     try:
         with get_db() as (cursor, connection):
-            # Fast check: are there any projects needing status update?
-            cursor.execute("""
-                SELECT COUNT(*) FROM connectlinkdatabase 
-                WHERE projectcompletionstatus IS NULL 
-                   OR projectcompletionstatus = '' 
-                   OR projectcompletionstatus NOT IN ('Completed', 'Cancelled', 'Ongoing', 'Pending')
-                LIMIT 1
-            """)
-            need_update = cursor.fetchone()[0]
-            if need_update == 0:
-                return {'completed': 0, 'ongoing': 0, 'pending': 0, 'skipped': True}
-
             today = datetime.now().date()
+
+            # Fast check: does any project's stored status disagree with the
+            # status its dates imply? Projects become due every day, so checking
+            # only for NULL/invalid statuses skipped the recalculation for good
+            # once every row had a status - 'Completed' then never grew.
+            # 'Completed' is sticky, so it is never date-checked here (the
+            # updates below do not un-complete a project either).
+            cursor.execute("""
+                SELECT 1 FROM connectlinkdatabase
+                WHERE projectcompletionstatus IS NULL
+                   OR projectcompletionstatus = ''
+                   OR projectcompletionstatus NOT IN ('Completed', 'Cancelled', 'Ongoing', 'Pending')
+                   OR (projectcompletionstatus IN ('Ongoing', 'Pending')
+                       AND projectstartdate IS NOT NULL
+                       AND projectduration IS NOT NULL
+                       AND projectduration > 0
+                       AND projectcompletionstatus IS DISTINCT FROM
+                           CASE WHEN (projectstartdate + INTERVAL '1 day' * projectduration) <= %s
+                                THEN 'Completed' ELSE 'Ongoing' END)
+                LIMIT 1
+            """, (today,))
+            if cursor.fetchone() is None:
+                return {'completed': 0, 'ongoing': 0, 'pending': 0, 'skipped': True}
             
             # 1. Mark projects past their end date as Completed
             cursor.execute("""
@@ -38604,7 +38611,7 @@ def update_project_completion_status():
                 WHERE projectstartdate IS NOT NULL 
                 AND projectduration IS NOT NULL 
                 AND projectduration > 0
-                AND (projectcompletionstatus IS NULL OR projectcompletionstatus = '' OR projectcompletionstatus != 'Completed')
+                AND (projectcompletionstatus IS NULL OR projectcompletionstatus NOT IN ('Completed', 'Cancelled'))
                 AND (projectstartdate + INTERVAL '1 day' * projectduration) <= %s
                 RETURNING id
             """, (today,))

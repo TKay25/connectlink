@@ -14481,26 +14481,11 @@ body { font-family: Arial; margin: 20px; }
                     <span id="deleteProjectNameDisplay"></span>
                 </div>
                 
-                <div class="form-group mt-4">
-                    <label for="adminPasscode" class="form-label fw-bold">
-                        <i class="bi bi-key"></i> Enter Admin Passcode to Confirm
-                    </label>
-                    
-                    <div style="position: relative; margin-bottom: 10px;">
-                        <input type="password" 
-                            class="form-control editable-field" 
-                            id="adminPasscode" 
-                            name="admin_passcode" 
-                            required 
-                            placeholder="Enter admin passcode"
-                            style="width: 100%; padding-right: 20px; padding: 5px 8px; border-radius: 8px; border: 2px solid #1E2A56; background-color: #e6f0ff; color: #1E2A56; transition: all 0.3s ease;">
-                        
-                        <i id="toggleAdminPassword" 
-                        class="bi bi-eye" 
-                        style="position: absolute; right: 15px; top: 50%; transform: translateY(-50%); cursor: pointer; color: #1E2A56; font-size: 1.1rem;"></i>
-                    </div>
+                <div class="alert alert-warning mb-0">
+                    <i class="bi bi-info-circle-fill"></i>
+                    <strong>Please confirm:</strong> Clicking <em>Delete Project Permanently</em> will archive and remove this project immediately.
                 </div>
-                
+
                 <input type="hidden" id="deleteProjectId" name="project_id">
                 <input type="hidden" id="deleteClientName" name="client_name">
                 <input type="hidden" id="deleteProjectName" name="project_name">
@@ -32424,31 +32409,6 @@ window.guardDataTableSearchAutofill = guardDataTableSearchAutofill;
 
 </script>
 <script>
-    // Password toggle for admin passcode in delete modal
-    document.addEventListener('DOMContentLoaded', function() {
-        const toggleAdminPassword = document.getElementById('toggleAdminPassword');
-        const adminPasscodeInput = document.getElementById('adminPasscode');
-        
-        if (toggleAdminPassword && adminPasscodeInput) {
-            toggleAdminPassword.addEventListener('click', function() {
-                // Toggle password visibility
-                const type = adminPasscodeInput.getAttribute('type') === 'password' ? 'text' : 'password';
-                adminPasscodeInput.setAttribute('type', type);
-                
-                // Toggle eye icon
-                if (type === 'text') {
-                    this.classList.remove('bi-eye');
-                    this.classList.add('bi-eye-slash');
-                } else {
-                    this.classList.remove('bi-eye-slash');
-                    this.classList.add('bi-eye');
-                }
-            });
-        }
-    });
-</script>
-
-<script>
 document.addEventListener('DOMContentLoaded', function () {
 
     const dueDateType = document.getElementById('due_date_type');
@@ -33316,12 +33276,6 @@ $(document).ready(function() {
         try {
             const formData = new FormData(this);
             const data = Object.fromEntries(formData);
-            
-            // Add admin passcode validation
-            if (data.admin_passcode !== "conlink01admin01") {
-                alert("Invalid admin passcode!");
-                return;
-            }
             
             const response = await fetch('/delete_project', {
                 method: 'POST',
