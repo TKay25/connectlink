@@ -9,7 +9,7 @@ direction: ""
 critical_modules: []
 
 workspace_status:
-  last_sync: "2026-12-08T08:47:16.958Z"
+  last_sync: "2026-12-26T09:45:27.267Z"
   module_count: 153
   empty_project: false
   planning_ready: true
