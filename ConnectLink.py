@@ -15355,7 +15355,7 @@ def handle_activity_log():
     
     # GET - fetch activity log
     try:
-        limit = request.args.get('limit', 200, type=int)
+        limit = request.args.get('limit', 500, type=int)
         action_filter = request.args.get('action_type', '')
         user_filter = request.args.get('user_name', '')
         date_range = request.args.get('date_range', 'today')
