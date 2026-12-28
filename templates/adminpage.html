@@ -6242,7 +6242,7 @@ window.editQuotationFromPortal = window.editQuotationFromPortal || function(qId)
                                     <option value="last_month">Last Month</option>
                                     <option value="this_year">This Year</option>
                                     <option value="last_year">Last Year</option>
-                                    <option value="">All Time</option>
+                                    <option value="all_time">All Time</option>
                                 </select>
                                 <input type="search" id="activityLogSearch" placeholder="🔍 Search activity..." title="Search activity by keyword (description, user, action, reference, details)" style="font-size:0.75rem;padding:4px 6px;border:1px solid #ddd;border-radius:4px;flex-shrink:0;width:180px;" oninput="onActivitySearchInput()">
                                 <select id="activityLogUserFilter" style="font-size:0.75rem;padding:4px 6px;border:1px solid #ddd;border-radius:4px;flex-shrink:0;" onchange="filterActivityLog()">
@@ -39915,10 +39915,13 @@ function loadActivityLog() {
     const searchVal = (document.getElementById('activityLogSearch')?.value || '').trim();
 
     const params = new URLSearchParams();
-    params.set('limit', '500');
+    // limit=0 means "no cap": every dropdown option shows the full log for its period.
+    params.set('limit', '0');
     if (filterVal) params.set('action_type', filterVal);
     if (userVal) params.set('user_name', userVal);
-    if (dateVal) params.set('date_range', dateVal);
+    // Always send date_range: the server defaults a missing one to "today", so
+    // All Time must say so explicitly or it silently shows only today's rows.
+    params.set('date_range', dateVal || 'all_time');
     // Keyword search runs on the server so it spans the whole selected period,
     // not just the rows already loaded into the page.
     if (searchVal) params.set('search', searchVal);
@@ -40010,7 +40013,7 @@ function renderActivityLog(data) {
     if (countEl) {
         countEl.textContent = searchVal
             ? (data.length + (data.length === 1 ? ' match' : ' matches'))
-            : (data.length + (data.length === 1 ? ' entry' : ' entries') + (data.length >= 500 ? ' (newest 500)' : ''));
+            : (data.length + (data.length === 1 ? ' entry' : ' entries'));
     }
 
     if (!data.length) {

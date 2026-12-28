@@ -15355,6 +15355,7 @@ def handle_activity_log():
     
     # GET - fetch activity log
     try:
+        # limit=0 (or negative) means no row cap; a positive limit caps as before.
         limit = request.args.get('limit', 500, type=int)
         action_filter = request.args.get('action_type', '')
         user_filter = request.args.get('user_name', '')
@@ -15459,6 +15460,11 @@ def handle_activity_log():
                     params.append(log_branch_id)
             
             where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
+            limit_clause = ""
+            limit_params = ()
+            if limit and limit > 0:
+                limit_clause = "LIMIT %s"
+                limit_params = (limit,)
             
             cursor.execute(f"""
                 SELECT id, action_type, description, user_name, reference_type, reference_id, 
@@ -15466,8 +15472,8 @@ def handle_activity_log():
                 FROM activity_log
                 {where_clause}
                 ORDER BY created_at DESC
-                LIMIT %s
-            """, tuple(params) + (limit,))
+                {limit_clause}
+            """, tuple(params) + limit_params)
             
             rows = cursor.fetchall()
             activities = []
